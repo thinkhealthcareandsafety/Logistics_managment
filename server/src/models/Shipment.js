@@ -184,6 +184,8 @@ const shipmentSchema = new mongoose.Schema(
     },
     /** Last time this AWB was (re-)registered with TrackingMore - at most once a day. */
     trackingRegisterTriedAt: { type: Date, default: null },
+    /** The last courier check asked TrackingMore and it didn't know this AWB (not registered in this account). */
+    trackingUnknown: { type: Boolean, default: false },
     isArchived: { type: Boolean, default: false },
     exceptionFollowUp: { type: exceptionFollowUpSchema, default: () => ({}) },
 

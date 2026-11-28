@@ -42,7 +42,7 @@ export const shipmentsApi = {
 
   refreshAll: () =>
     apiClient
-      .post<{ refreshed: number; failed: number; total: number }>('/shipments/refresh-all')
+      .post<{ refreshed: number; failed: number; unknown?: number; total: number }>('/shipments/refresh-all')
       .then((r) => r.data),
 
   bulkArchive: (ids: string[], isArchived: boolean) =>

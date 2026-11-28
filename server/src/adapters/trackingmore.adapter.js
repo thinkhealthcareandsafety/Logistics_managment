@@ -169,5 +169,6 @@ const trackingMoreAdapter = {
 };
 
 trackingMoreAdapter.batchKey = batchKey;
+trackingMoreAdapter.requiredExtras = requiredExtras;
 
 module.exports = trackingMoreAdapter;

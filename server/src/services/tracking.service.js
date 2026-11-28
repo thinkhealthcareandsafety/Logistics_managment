@@ -261,39 +261,67 @@ const REGISTER_RETRY_MS = 24 * 60 * 60 * 1000;
  * call (at most once a day - a wrong AWB must not cost calls every hour), and the next
  * batch picks it up. Returns { refreshed, failed }.
  */
-async function refreshBatch(shipments, { background = true } = {}) {
+async function refreshBatch(shipments, { background = true, register = false } = {}) {
   const adapter = getAdapterForCarrier();
-  const results = await adapter.refreshMany(shipments).catch((err) => {
+  const TrackingHealth = require('../models/TrackingHealth');
+  // Never ask TrackingMore about self pickup / Porter / transport - there's nothing to find.
+  const list = shipments.filter((s) => isTrackable(s.carrierCode));
+  let lookupOk = true;
+  let lookupError = '';
+  const results = await adapter.refreshMany(list).catch((err) => {
+    lookupOk = false;
+    lookupError = err.message;
+    TrackingHealth.updateOne({ key: 'default' }, { $set: { lastPoll: { at: new Date(), asked: list.length, answered: 0, unknown: 0, error: err.message.slice(0, 300) } } }, { upsert: true }).catch(() => {});
     if (err.isBudget || !background) throw err;
     logger.warn(`Batched tracking lookup failed: ${err.message}`);
     return new Map();
   });
   let refreshed = 0;
   let failed = 0;
-  for (const shipment of shipments) {
+  let unknown = 0;
+  // Registering costs a credit: only when asked, and it stops (without stopping the
+  // updates) once credits or today's calls run out.
+  let canRegister = register;
+  for (const shipment of list) {
     const prefetched =
       results.get(adapter.batchKey(shipment.trackingNumber, shipment.carrierCode)) ||
       results.get(adapter.batchKey(shipment.trackingNumber, '*'));
     try {
       if (prefetched) {
+        shipment.trackingUnknown = false;
         await refreshShipment(shipment, { prefetched });
         refreshed += 1;
         continue;
       }
+      // TrackingMore answered but doesn't know this AWB - not registered in this account.
+      if (lookupOk) {
+        unknown += 1;
+        if (!shipment.trackingUnknown) await Shipment.updateOne({ _id: shipment._id }, { $set: { trackingUnknown: true } });
+      }
+      if (!canRegister) continue;
       const tried = shipment.trackingRegisterTriedAt;
       if (tried && Date.now() - new Date(tried).getTime() < REGISTER_RETRY_MS) continue;
       await Shipment.updateOne({ _id: shipment._id }, { $set: { trackingRegisterTriedAt: new Date() } });
       await adapter.createTracking(shipment, { background });
     } catch (err) {
-      // Registering costs a TrackingMore credit - the hourly check only does it when
-      // switched on, and never takes the last few. Not a failure, just a stop.
-      if (err.isCredit) break;
+      // No credits (or the hourly check isn't allowed to spend them), or today's calls
+      // are used up: stop registering - but keep applying the answers already in hand.
+      if (err.isCredit || err.isBudget) {
+        canRegister = false;
+        continue;
+      }
       failed += 1;
       logger.warn(`Refresh failed for ${shipment.trackingNumber}: ${err.message}`);
-      if (err.isBudget) break; // today's limit is used up - the rest wait for tomorrow
     }
   }
-  return { refreshed, failed };
+  if (lookupOk) {
+    await TrackingHealth.updateOne(
+      { key: 'default' },
+      { $set: { lastPoll: { at: new Date(), asked: list.length, answered: refreshed, unknown, error: '' } } },
+      { upsert: true }
+    ).catch(() => {});
+  }
+  return { refreshed, failed, unknown, error: lookupError || undefined };
 }
 
 /**

@@ -234,19 +234,22 @@ const refreshShipmentNow = asyncHandler(async (req, res) => {
 });
 
 // Cap per sweep so one click can't fan out into an unbounded number of carrier calls.
-const REFRESH_ALL_CAP = 50;
+// Lookups only (no credits) - 40 shipments per TrackingMore call.
+const REFRESH_ALL_CAP = 200;
 
 const refreshAllShipments = asyncHandler(async (req, res) => {
   const shipments = await Shipment.find({
     createdBy: req.userId,
     isArchived: false,
     status: { $ne: 'delivered' },
+    carrierCode: { $nin: require('../utils/couriers').NOT_TRACKABLE },
   }).limit(REFRESH_ALL_CAP);
 
   // One batched TrackingMore call per 40 shipments, not one each.
   const { refreshBatch } = require('../services/tracking.service');
-  const { refreshed, failed } = await refreshBatch(shipments, { background: false });
-  res.json({ refreshed, failed, total: shipments.length });
+  // Sync now never registers (that costs credits) - it only asks for the latest scans.
+  const { refreshed, failed, unknown } = await refreshBatch(shipments, { background: false, register: false });
+  res.json({ refreshed, failed, unknown, total: shipments.length });
 });
 
 const bulkUpdateShipments = asyncHandler(async (req, res) => {

@@ -79,11 +79,14 @@ export function useRefreshAllShipments() {
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ['shipments'] });
       queryClient.invalidateQueries({ queryKey: ['analytics'] });
+      queryClient.invalidateQueries({ queryKey: ['tracking-health'] });
       if (result.total === 0) toast('Nothing to refresh - all shipments are delivered or archived');
       else if (result.failed > 0) toast.error(`Refreshed ${result.refreshed}, ${result.failed} failed`);
+      else if (result.unknown) toast(`Refreshed ${result.refreshed} · ${result.unknown} not known to TrackingMore - see the notice above the list`, { icon: '⚠️' });
       else toast.success(`Refreshed ${result.refreshed} shipment${result.refreshed === 1 ? '' : 's'}`);
     },
     onError: (err: any) => {
+      queryClient.invalidateQueries({ queryKey: ['tracking-health'] });
       toast.error(err?.response?.data?.message || 'Refresh failed');
     },
   });

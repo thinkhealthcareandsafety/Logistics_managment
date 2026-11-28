@@ -6,6 +6,7 @@ import { format, formatDistanceToNow } from 'date-fns';
 import { creditsApi, type TrackingCredits } from '../api/credits';
 import { Modal } from './Modal';
 import { Spinner } from './ui/Loading';
+import { TrackingStatusLink } from './TrackingStatus';
 
 /** Kept fresh by the server's 'credits:updated' push (SocketContext); refetch is a fallback. */
 export function useTrackingCredits() {
@@ -159,9 +160,12 @@ function CreditsDialog({ onClose }: { onClose: () => void }) {
         {editing ? (
           <PlanForm credits={data} onDone={() => setEditing(false)} />
         ) : (
-          <button type="button" className="btn-secondary text-[13px]" onClick={() => setEditing(true)}>
-            Change plan / correct the count
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-secondary text-[13px]" onClick={() => setEditing(true)}>
+              Change plan / correct the count
+            </button>
+            <TrackingStatusLink />
+          </div>
         )}
         {data.updatedByName && <p className="text-[11px] text-slate-400">Plan last changed by {data.updatedByName}.</p>}
       </div>

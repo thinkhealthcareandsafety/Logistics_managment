@@ -54,7 +54,7 @@ async function runRefreshCycle() {
 
   logger.info(`Refresh cycle: checking ${dueShipments.length} shipment(s)`);
   try {
-    const { refreshed, failed } = await refreshBatch(dueShipments, { background: true });
+    const { refreshed, failed } = await refreshBatch(dueShipments, { background: true, register: true });
     if (failed) logger.warn(`Refresh cycle: ${failed}/${dueShipments.length} shipment(s) failed (${refreshed} refreshed)`);
   } catch (err) {
     logger.warn(`Refresh cycle skipped: ${err.message}`);

@@ -11,6 +11,7 @@ import { ShipmentSkeletonGrid, ShipmentSkeletonRows } from '../components/Shipme
 import { AddShipmentDialog } from '../components/AddShipmentDialog';
 import { BulkImportDialog } from '../components/BulkImportDialog';
 import { CameraIcon } from '../components/LabelScanner';
+import { TrackingAlert } from '../components/TrackingStatus';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { ShipmentsWhatsAppDialog } from '../components/ShipmentsWhatsAppDialog';
 import { ShipmentAutomationDialog } from '../components/ShipmentAutomationDialog';
@@ -267,6 +268,8 @@ export function Dashboard() {
 
   return (
     <div className="space-y-6">
+      {/* Courier tracking not working, or shipments TrackingMore doesn't know - said plainly. */}
+      <TrackingAlert />
       {/* ───────── Page header ───────── */}
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">

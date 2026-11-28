@@ -15,6 +15,13 @@ const http = axios.create({
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 const MAX_RETRIES = 3;
 
+/** Saves whether TrackingMore answered (models/TrackingHealth) - never holds up or fails a call. */
+function noteHealth(fields) {
+  require('../models/TrackingHealth')
+    .updateOne({ key: 'default' }, { $set: fields }, { upsert: true })
+    .catch(() => {});
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -33,6 +40,7 @@ async function request(config, { background = false } = {}) {
     await require('./apiBudget').take('trackingmore', { background });
     try {
       const response = await http.request(config);
+      noteHealth({ lastOkAt: new Date() });
       return response.data;
     } catch (err) {
       const status = err.response?.status;
@@ -42,11 +50,20 @@ async function request(config, { background = false } = {}) {
         const meta = err.response?.data?.meta;
         const message = meta?.message || err.message;
         logger.error(`TrackingMore request failed: ${config.method} ${config.url} - ${message}`);
+        // "Already exists" on a registration is TrackingMore working normally, not a fault.
+        if (!/exist/i.test(message)) {
+          noteHealth({ lastErrorAt: new Date(), lastError: String(message).slice(0, 300), lastErrorStatus: status || null });
+        } else {
+          noteHealth({ lastOkAt: new Date() });
+        }
         // Carry TrackingMore's own code/message through so callers can branch on the
         // specific failure (e.g. "not registered yet") instead of re-parsing strings.
-        throw new ApiError(status || 502, `TrackingMore API error: ${message}`, {
+        // TrackingMore refusing the key must not look like the person's own session
+        // expiring (a 401 here signs the browser out) - pass it on as a 502.
+        throw new ApiError([401, 403].includes(status) ? 502 : status || 502, `TrackingMore API error: ${message}`, {
           trackingMoreCode: meta?.code,
           trackingMoreMessage: meta?.message,
+          httpStatus: status || null,
         });
       }
       const backoffMs = 500 * 2 ** (attempt - 1);
