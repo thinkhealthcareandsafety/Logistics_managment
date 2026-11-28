@@ -9,6 +9,8 @@ import { useCarriers } from '../hooks/useCarriers';
 import { LabelScanner } from './LabelScanner';
 import type { DeliveryAddress, LabelDraft, LabelField } from '../types/shipment';
 import { Spinner } from './ui/Loading';
+import { Link } from 'react-router-dom';
+import { shipmentsApi, type ExistingAwb } from '../api/shipments';
 
 const toNumberOrNull = (v: string) => (v.trim() === '' ? null : Number(v));
 
@@ -110,6 +112,32 @@ export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => vo
   const needsPostcode = needs.includes('tracking_postal_code');
   const needsKey = needs.includes('tracking_key');
   const needsAccount = needs.includes('tracking_account_number');
+  // The shipment that already has this AWB - adding is disabled while there is one.
+  const [existing, setExisting] = useState<ExistingAwb | null>(null);
+  const [checkingAwb, setCheckingAwb] = useState(false);
+  useEffect(() => {
+    const awb = form.trackingNumber.replace(/\s+/g, '');
+    setExisting(null);
+    if (awb.length < 4) return;
+    setCheckingAwb(true);
+    let live = true;
+    const t = setTimeout(() => {
+      shipmentsApi
+        .checkAwb(awb)
+        .then((e) => {
+          if (!live) return;
+          setExisting(e);
+          if (e) setAutoAddIn(null); // never auto-add a shipment that's already here
+        })
+        .catch(() => {})
+        .finally(() => live && setCheckingAwb(false));
+    }, 350);
+    return () => {
+      live = false;
+      clearTimeout(t);
+      setCheckingAwb(false);
+    };
+  }, [form.trackingNumber]);
   // Fields the label reader filled but wasn't sure of; cleared as each one is edited.
   const [unsure, setUnsure] = useState<Set<LabelField>>(new Set());
 
@@ -161,7 +189,7 @@ export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => vo
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (!form.trackingNumber) return;
+    if (!form.trackingNumber || existing || checkingAwb) return;
 
     // On failure the hook already shows the reason; keep the dialog open with what was typed.
     const ok = await createShipment.mutateAsync({
@@ -225,7 +253,9 @@ export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => vo
           <button
             type="submit"
             form="add-shipment-form"
-            disabled={createShipment.isPending} aria-busy={createShipment.isPending}
+            disabled={createShipment.isPending || Boolean(existing) || checkingAwb}
+            aria-busy={createShipment.isPending}
+            title={existing ? 'This AWB is already added' : undefined}
             className="btn-primary h-9 px-4 py-0 text-[13px]"
           >
             {createShipment.isPending && <Spinner />}
@@ -237,7 +267,20 @@ export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => vo
       <form ref={formRef} id="add-shipment-form" onSubmit={handleSubmit} className="space-y-6">
         <LabelScanner initialFile={initialLabel} onDraft={applyDraft} countFilled={countFilled} />
 
-        {autoAddIn !== null && (
+        {existing && (
+          <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-red-50 px-4 py-3 ring-1 ring-inset ring-red-200">
+            <p className="text-[13px] font-medium text-red-900">
+              AWB <span className="font-mono">{existing.trackingNumber}</span> is already added
+              {existing.customer ? ` for ${existing.customer}` : ''} with {existing.carrierName}
+              {existing.isArchived ? ' (archived)' : ''}. The same shipment can't be added twice.
+            </p>
+            <Link to={`/shipments/${existing.id}`} onClick={onClose} className="btn-secondary h-8 px-3 py-0 text-[13px]">
+              Open it
+            </Link>
+          </div>
+        )}
+
+        {autoAddIn !== null && !existing && (
           <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-lg bg-emerald-50 px-4 py-3 ring-1 ring-inset ring-emerald-200">
             <p className="text-[13px] font-medium text-emerald-900">
               All details read from the label - adding this shipment in {autoAddIn}s…

@@ -19,14 +19,8 @@ const createShipment = asyncHandler(async (req, res) => {
 
   // Any courier in TrackingMore's catalog; none given -> the default courier.
   const carrier = await resolveCarrier(req.body.carrierCode);
-  const duplicate = await Shipment.exists({
-    createdBy: req.userId,
-    trackingNumber: String(trackingNumber).trim(),
-    carrierCode: carrier.carrierCode,
-  });
-  if (duplicate) {
-    throw new ApiError(409, `${trackingNumber} is already being tracked with ${carrier.carrierName}`);
-  }
+  // Already added (any courier, any account, archived or not): refuse - no second copy.
+  await require('../utils/duplicates').assertNewAwb(trackingNumber);
 
   const shipment = await registerShipment(
     {
@@ -182,13 +176,7 @@ const changeShipmentCourier = asyncHandler(async (req, res) => {
   if (carrier.carrierCode === shipment.carrierCode && trackingNumber === shipment.trackingNumber) {
     throw new ApiError(400, 'Nothing changed - pick a different courier or AWB');
   }
-  const duplicate = await Shipment.exists({
-    _id: { $ne: shipment._id },
-    createdBy: req.userId,
-    trackingNumber,
-    carrierCode: carrier.carrierCode,
-  });
-  if (duplicate) throw new ApiError(409, `${trackingNumber} is already being tracked with ${carrier.carrierName}`);
+  await require('../utils/duplicates').assertNewAwb(trackingNumber, { excludeId: shipment._id });
 
   const { shipment: updated, warning } = await changeCourier(shipment, { ...carrier, trackingNumber }, req.userId);
   res.json({ shipment: updated, warning });
@@ -482,9 +470,7 @@ const extractFromLabel = asyncHandler(async (req, res) => {
   draft.productDetails.sku = stock ? stock.productCode : '';
   draft.stockMatch = stock ? { name: [stock.name, stock.size].filter(Boolean).join(' '), productCode: stock.productCode } : null;
 
-  const existing = draft.trackingNumber
-    ? await Shipment.findOne({ createdBy: req.userId, trackingNumber: draft.trackingNumber }).select('_id carrierName').lean()
-    : null;
+  const existing = draft.trackingNumber ? await require('../utils/duplicates').findByAwb(draft.trackingNumber) : null;
   draft.existingShipmentId = existing ? String(existing._id) : null;
 
   res.json({ draft });

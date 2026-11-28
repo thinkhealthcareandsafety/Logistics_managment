@@ -68,6 +68,8 @@ const zohoConnectionSchema = new mongoose.Schema(
     shipmentImportSummary: { type: String, default: '' },
     shipmentImportError: { type: String, default: '' },
     shipmentImportSince: { type: Date, default: null },
+    /** Zoho packages not imported because their AWB is already in SureShip (one shipment per AWB). */
+    skippedPackageIds: { type: [String], default: [] },
     /** Scopes granted at the last connect - older connections lack the shipment ones. */
     scopes: { type: [String], default: [] },
     /** Last full one-by-one read, and the figures it found (item id -> stock). */

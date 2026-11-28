@@ -66,6 +66,18 @@ router.post('/extract', costlyLimiter, labelUpload.single('file'), extractFromLa
 router.post('/refresh-all', costlyLimiter, refreshAllShipments);
 router.patch('/bulk', bulkUpdateShipments);
 
+// Is this AWB already in SureShip? (Add shipment disables itself when it is.)
+router.get(
+  '/check-awb',
+  require('../utils/asyncHandler')(async (req, res) => {
+    const s = await require('../utils/duplicates').findByAwb(String(req.query.awb || '').slice(0, 60));
+    res.json({
+      existing: s
+        ? { id: s._id, trackingNumber: s.trackingNumber, carrierName: s.carrierName || s.carrierCode, customer: s.customerInfo?.name || '', status: s.status, isArchived: s.isArchived }
+        : null,
+    });
+  })
+);
 router.get('/receipt-settings', getReceiptSettings);
 router.patch('/receipt-settings', updateReceiptSettings);
 router.get('/:id/receipt', getReceipt);

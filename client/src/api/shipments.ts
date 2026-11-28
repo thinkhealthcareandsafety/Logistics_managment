@@ -7,7 +7,19 @@ export interface ShipmentFilters {
   archived?: boolean;
 }
 
+export interface ExistingAwb {
+  id: string;
+  trackingNumber: string;
+  carrierName: string;
+  customer: string;
+  status: string;
+  isArchived: boolean;
+}
+
 export const shipmentsApi = {
+  /** The shipment already holding this AWB, or null. */
+  checkAwb: (awb: string) => apiClient.get<{ existing: ExistingAwb | null }>('/shipments/check-awb', { params: { awb } }).then((r) => r.data.existing),
+
   list: (filters: ShipmentFilters = {}) =>
     apiClient
       .get<{ shipments: Shipment[] }>('/shipments', {

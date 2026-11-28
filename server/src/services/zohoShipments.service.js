@@ -263,7 +263,8 @@ function repair(s, sh) {
 async function findExisting(sh, carrier, f, shippedAt) {
   const free = { 'zohoShipment.packageId': { $in: ['', null] } };
   if (sh.trackingNumber) {
-    const byAwb = await Shipment.findOne({ trackingNumber: sh.trackingNumber, ...free });
+    // Any shipment with this AWB - even one already linked to another Zoho package.
+    const byAwb = await require('../utils/duplicates').findByAwb(sh.trackingNumber);
     if (byAwb) return byAwb;
   }
   const cust = norm(f.customerInfo.name);
@@ -356,6 +357,8 @@ async function run() {
         if (changed) await known.save();
         continue;
       }
+      // Another package of an AWB that's already in SureShip - skipped for good (no second copy, no re-reads).
+      if ((conn.skippedPackageIds || []).includes(String(pkg.package_id))) continue;
       if (result.created + result.linked >= MAX_NEW_PER_RUN) continue; // the rest next run
 
       // The full record first: the list leaves out the AWB, dates and address.
@@ -370,6 +373,11 @@ async function run() {
 
       // Already in SureShip (added by hand / the sheet): link it and fill its blanks - no duplicate.
       const existing = await findExisting(sh, carrier, f, shippedAt);
+      if (existing && existing.zohoShipment?.packageId && existing.zohoShipment.packageId !== String(pkg.package_id)) {
+        conn.skippedPackageIds = [...(conn.skippedPackageIds || []), String(pkg.package_id)].slice(-2000);
+        result.skipped = (result.skipped || 0) + 1;
+        continue;
+      }
       if (existing) {
         fillGaps(existing, f);
         if (delivered) markDelivered(existing, sh.deliveredAt || shippedAt);

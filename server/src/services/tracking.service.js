@@ -33,6 +33,8 @@ function markHandled(shipment) {
 
 /** Creates a shipment record and registers it with the appropriate tracking adapter. */
 async function registerShipment(payload, userId) {
+  // One shipment per AWB - the same one can't be added twice, by any route.
+  await require('../utils/duplicates').assertNewAwb(payload.trackingNumber);
   const shipment = await Shipment.create({
     ...payload,
     createdBy: userId,

@@ -81,7 +81,8 @@ async function importHistory(rows, userId) {
       });
       const shaped = { ...row, ...commercial, shippingDate };
 
-      const existing = await Shipment.findOne({ createdBy: userId, trackingNumber, carrierCode });
+      // Same AWB already in the app (any courier/account): fill its gaps, never a second copy.
+      const existing = await require('../utils/duplicates').findByAwb(trackingNumber);
       if (existing) {
         if (fillGaps(existing, shaped, booking)) {
           await existing.save();

@@ -30,11 +30,8 @@ const ingestShipment = asyncHandler(async (req, res) => {
   // so existing integrations that never sent one keep working unchanged.
   const carrier = await resolveCarrier(req.body.carrierCode);
 
-  const existing = await Shipment.findOne({
-    trackingNumber,
-    carrierCode: carrier.carrierCode,
-    createdBy: owner._id,
-  });
+  // Idempotent: an AWB already in the app is returned, never added a second time.
+  const existing = await require('../utils/duplicates').findByAwb(trackingNumber);
   if (existing) {
     return res.status(200).json({ shipment: existing, created: false });
   }
