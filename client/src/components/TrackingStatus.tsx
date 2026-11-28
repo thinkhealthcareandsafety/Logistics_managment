@@ -44,22 +44,21 @@ export function TrackingAlert() {
   const [open, setOpen] = useState(false);
   if (!data) return null;
   const problem = problemOf(data);
-  if (!problem) return null;
+  // The red "key refused / no key" notice is hidden for now at the user's request (2026-11-28);
+  // it still shows inside Tracking status (100/100 button → Tracking status & API key).
+  if (!problem || problem.tone === 'red') return null;
   return (
     <>
       <div
         role="alert"
-        className={clsx(
-          'flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3 ring-1',
-          problem.tone === 'red' ? 'bg-red-50 text-red-900 ring-red-200' : 'bg-amber-50 text-amber-950 ring-amber-200'
-        )}
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-amber-50 px-4 py-3 text-amber-950 ring-1 ring-amber-200"
       >
         <div className="min-w-0">
           <p className="text-[14px] font-semibold">{problem.title}</p>
           <p className="mt-0.5 text-[13px] opacity-90">{problem.detail}</p>
         </div>
         <button type="button" className="btn-secondary shrink-0 text-[13px]" onClick={() => setOpen(true)}>
-          {problem.tone === 'amber' ? 'Choose and track' : 'Tracking status'}
+          Choose and track
         </button>
       </div>
       {open && <TrackingStatusDialog onClose={() => setOpen(false)} />}
