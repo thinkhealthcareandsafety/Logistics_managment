@@ -86,18 +86,26 @@ async function registerShipment(payload, userId) {
 }
 
 /**
- * A shipment still on "pending" moves to the furthest stage the courier reports - its
- * latest scan, or TrackingMore's verdict on the whole shipment. Only ever forward from
- * pending, so a status set by hand (or an exception) is never overridden. Returns
- * whether it moved.
+ * Moves a shipment to the furthest stage the courier reports - its latest scan, or
+ * TrackingMore's verdict on the whole shipment (V-Xpress and others mark the shipment
+ * delivered while the last scan still reads as "in transit"). Only ever forward, so
+ * nothing the courier confirmed is undone; an exception only gives way to "delivered".
+ * Returns whether it moved.
  */
 function promoteStatus(shipment, candidates) {
-  if (shipment.status !== 'pending') return false;
   const best = candidates
     .filter((s) => s && PROGRESS[s] > 0)
     .sort((a, b) => PROGRESS[b] - PROGRESS[a])[0];
   if (!best) return false;
+  const current = shipment.status;
+  const ahead = current === 'exception' ? best === 'delivered' : PROGRESS[best] > (PROGRESS[current] ?? 0);
+  if (!ahead) return false;
   shipment.status = best;
+  // Delivered by the courier's verdict with no "delivered" scan: date it by the latest scan.
+  if (best === 'delivered' && !shipment.checkpoints.some((c) => c.status === 'delivered') && !shipment.carrierRoute?.deliveredAt) {
+    const last = shipment.checkpoints[shipment.checkpoints.length - 1];
+    shipment.deliveredAt = last?.checkpointTime || new Date();
+  }
   return true;
 }
 

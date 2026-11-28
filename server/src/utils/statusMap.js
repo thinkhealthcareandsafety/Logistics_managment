@@ -34,6 +34,9 @@ function mapTrackingMoreStatus(rawStatus, rawSubstatus = '', description = '') {
   if (substatus.includes('delivered') || rawStatus === 'delivered') {
     return 'delivered';
   }
+  // The scan's words say delivered even when its status field doesn't (V-Xpress and
+  // other smaller couriers) - but never "undelivered", "not delivered" or a failed attempt.
+  if (DELIVERED.test(text) && !NOT_DELIVERED.test(text)) return 'delivered';
 
   const normalized = (rawStatus || '').toLowerCase();
   const mapped = TRACKINGMORE_STATUS_MAP[normalized] || 'pending';
@@ -46,6 +49,9 @@ function mapTrackingMoreStatus(rawStatus, rawSubstatus = '', description = '') {
 /** Scan wording that means the parcel has left the sender (not "pickup scheduled" / "booked"). */
 const MOVING =
   /\b(in[\s-]?transit|dispatched|departed|arrived|reached|forwarded|picked[\s-]?up|pickup (done|completed|successful)|connected (to|at)|received at|bagged|out from)\b/;
+
+const DELIVERED = /\b(delivered|delivery (completed|successful|done)|pod (received|uploaded))\b/;
+const NOT_DELIVERED = /\b(un-?delivered|not delivered|non[\s-]?delivery|delivery (attempt|failed|exception|rescheduled|scheduled|reattempt)|attempted|failed|refused|returned|rto|out for delivery|to be delivered|will be delivered|delivered to (hub|branch|facility|warehouse))\b/;
 
 /** How far along each status is - a shipment never moves back from what the courier has confirmed. */
 const PROGRESS = { pending: 0, in_transit: 1, out_for_delivery: 2, delivered: 3 };
