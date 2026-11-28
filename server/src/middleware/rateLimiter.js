@@ -7,12 +7,18 @@ const rateLimit = require('express-rate-limit');
  */
 const clientKey = (req) => String(req.headers['cf-connecting-ip'] || req.ip || '');
 
+// The whole office shares one internet address, and a Stock page alone loads a photo per
+// line - so the general limit is generous and photos don't count. Sign-in and the
+// costly actions keep their own tight limits below.
 const apiLimiter = rateLimit({
   keyGenerator: clientKey,
   windowMs: 15 * 60 * 1000,
-  limit: 300,
+  limit: 1500,
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.method === 'GET' && /\/(zoho-image|receipt\/image)$/.test(req.path),
+  // JSON, so the app can show the reason instead of a bare "Refresh failed".
+  message: { message: 'Too many requests from this internet connection - wait a few minutes and try again.' },
 });
 
 // Sign-in / sign-up / password change: few enough per address that guessing passwords
