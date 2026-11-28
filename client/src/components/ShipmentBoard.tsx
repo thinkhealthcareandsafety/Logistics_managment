@@ -16,6 +16,34 @@ const COLUMNS: { status: Column; label: string; dot: string }[] = [
   { status: 'delivered', label: 'Delivered', dot: 'bg-emerald-500' },
 ];
 
+/** How it reached the client - so a month's count says what it's made of. */
+type Kind = 'courier' | 'self' | 'hand';
+const HAND = ['porter', 'transport', 'bus', 'other', 'skyking-india'];
+const kindOf = (s: Shipment): Kind => (s.carrierCode === 'self' ? 'self' : HAND.includes(s.carrierCode) ? 'hand' : 'courier');
+const KIND_LABEL: Record<Kind | 'all' | 'dupes', string> = { all: 'All', courier: 'By courier', self: 'Self pickup', hand: 'Porter / transport', dupes: 'Possible doubles' };
+const istDay = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
+const normName = (v?: string) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/**
+ * Records that look like the same delivery entered twice: the same AWB, or the same
+ * client, courier and delivery day (e.g. one Zoho order split into two packages, or a
+ * shipment typed in by hand and also imported). The first stays; the rest are flagged.
+ */
+function possibleDoubles(list: Shipment[]): Set<string> {
+  const seen = new Map<string, string>();
+  const out = new Set<string>();
+  for (const s of [...list].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())) {
+    const on = deliveredOn(s);
+    const keys = [
+      s.trackingNumber && `awb:${s.trackingNumber.trim().toUpperCase()}`,
+      normName(s.customerInfo?.name) && on && `cust:${normName(s.customerInfo?.name)}|${s.carrierCode}|${istDay(on)}`,
+    ].filter(Boolean) as string[];
+    if (keys.some((k) => seen.has(k))) out.add(s._id);
+    else keys.forEach((k) => seen.set(k, s._id));
+  }
+  return out;
+}
+
 /** Cards per page in a column - the delivered pile runs to hundreds. */
 const PAGE = 25;
 
@@ -71,6 +99,18 @@ export function ShipmentBoard({ shipments }: { shipments: Shipment[] }) {
     () => (chosenMonth === 'all' ? byStatus.delivered : byStatus.delivered.filter((s) => { const on = deliveredOn(s); return on && istMonth(on) === chosenMonth; })),
     [byStatus.delivered, chosenMonth]
   );
+  // What the month's number is made of, and which records look like double entries.
+  const [kind, setKind] = useState<Kind | 'all' | 'dupes'>('all');
+  const doubles = useMemo(() => possibleDoubles(delivered), [delivered]);
+  const kindCounts = useMemo(() => {
+    const c = { all: delivered.length, courier: 0, self: 0, hand: 0, dupes: doubles.size };
+    for (const s of delivered) c[kindOf(s)] += 1;
+    return c;
+  }, [delivered, doubles]);
+  const shownDelivered = useMemo(
+    () => (kind === 'all' ? delivered : kind === 'dupes' ? delivered.filter((s) => doubles.has(s._id)) : delivered.filter((s) => kindOf(s) === kind)),
+    [delivered, doubles, kind]
+  );
 
   // The column (or delivered month) being shared on WhatsApp.
   const [share, setShare] = useState<{ shipments: Shipment[]; scope: string } | null>(null);
@@ -84,7 +124,7 @@ export function ShipmentBoard({ shipments }: { shipments: Shipment[] }) {
       </div>
       <div className="grid grid-cols-1 divide-y divide-slate-200 md:grid-cols-3 md:divide-x md:divide-y-0">
         {COLUMNS.map((col) => {
-          const list = col.status === 'delivered' ? delivered : byStatus[col.status];
+          const list = col.status === 'delivered' ? shownDelivered : byStatus[col.status];
           return (
             <BoardColumn
               key={col.status}
@@ -92,11 +132,36 @@ export function ShipmentBoard({ shipments }: { shipments: Shipment[] }) {
               dot={col.dot}
               count={list.length}
               shipments={list}
-              resetKey={col.status === 'delivered' ? chosenMonth : ''}
+              resetKey={col.status === 'delivered' ? `${chosenMonth}|${kind}` : ''}
+              doubles={col.status === 'delivered' ? doubles : undefined}
+              breakdown={
+                col.status === 'delivered' && delivered.length > 0 ? (
+                  <div className="flex flex-wrap gap-1 border-b border-slate-100 bg-slate-50/40 px-4 py-2" role="group" aria-label="What the delivered count is made of">
+                    {(['all', 'courier', 'self', 'hand', 'dupes'] as const)
+                      .filter((k) => k === 'all' || kindCounts[k] > 0)
+                      .map((k) => (
+                        <button
+                          key={k}
+                          type="button"
+                          onClick={() => setKind(k)}
+                          aria-pressed={kind === k}
+                          className={clsx(
+                            'rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums transition',
+                            kind === k
+                              ? k === 'dupes' ? 'border-amber-300 bg-amber-100 text-amber-900' : 'border-brand-300 bg-brand-50 text-brand-900'
+                              : k === 'dupes' ? 'border-amber-200 bg-white text-amber-800 hover:bg-amber-50' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                          )}
+                        >
+                          {KIND_LABEL[k]} {kindCounts[k]}
+                        </button>
+                      ))}
+                  </div>
+                ) : null
+              }
               onShare={() =>
                 setShare({
                   shipments: list,
-                  scope: col.status === 'delivered' ? `Delivered · ${chosenMonth === 'all' ? 'all months' : monthLabel(chosenMonth)}` : col.label,
+                  scope: col.status === 'delivered' ? `Delivered · ${chosenMonth === 'all' ? 'all months' : monthLabel(chosenMonth)}${kind === 'all' ? '' : ` · ${KIND_LABEL[kind]}`}` : col.label,
                 })
               }
               control={
@@ -137,6 +202,8 @@ function BoardColumn({
   control,
   resetKey,
   onShare,
+  breakdown = null,
+  doubles,
 }: {
   label: string;
   dot: string;
@@ -146,6 +213,8 @@ function BoardColumn({
   resetKey: string;
   /** Opens this column's shipments as a WhatsApp message. */
   onShare: () => void;
+  breakdown?: ReactNode;
+  doubles?: Set<string>;
 }) {
   const [paged, setPaged] = useState({ key: resetKey, page: 1 });
   const pageCount = Math.max(1, Math.ceil(shipments.length / PAGE));
@@ -179,6 +248,7 @@ function BoardColumn({
           </button>
         </div>
       </div>
+      {breakdown}
       <ul ref={listRef} className="max-h-[420px] flex-1 divide-y divide-slate-100 overflow-y-auto">
         {shipments.length === 0 && <li className="px-4 py-8 text-center text-[13px] text-slate-400">Nothing here</li>}
         {shipments.slice((page - 1) * PAGE, page * PAGE).map((s) => {
@@ -200,6 +270,11 @@ function BoardColumn({
                   {s.carrierName ? ` · ${s.carrierName}` : ''}
                   {on ? ` · ${shortDate(on)}` : ''}
                 </p>
+                {doubles?.has(s._id) && (
+                  <p className="mt-0.5 truncate text-[11px] font-medium text-amber-700" title="Same AWB, or same client, courier and day as another delivered record - open it and delete the extra one if it's the same delivery">
+                    Possible double entry
+                  </p>
+                )}
                 {s.status === 'delivered' && s.receipt?.confirmedAt && (
                   <p className="mt-0.5 truncate text-[11px] font-medium text-emerald-700">
                     ✓ Received by {s.receipt.receivedBy} ({relationLabel(s.receipt.relation)})
