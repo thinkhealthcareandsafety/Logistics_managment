@@ -71,6 +71,8 @@ export interface Shipment {
   carrierCode: string;
   carrierName: string;
   trackingMoreId: string;
+  /** outbound: to a client (default). inbound: something we bought/imported, coming to us (customerInfo = the supplier). */
+  direction?: 'outbound' | 'inbound';
   productDetails: ProductDetails;
   customerInfo: CustomerInfo;
   shippingDate?: string;
@@ -96,7 +98,14 @@ export interface Shipment {
     relation: string;
     condition: string;
     via: string;
+    /** Ticked on the receipt (null on receipts from before the ticks existed). */
+    invoiceReceived?: boolean | null;
+    challanReceived?: boolean | null;
   };
+  /** When the "Delivered" thank-you (with the receipt link, by email) went to the client. */
+  deliveryNoticeSentAt?: string | null;
+  /** When the receipt link was last emailed to the client (automatically on delivery, or by hand). */
+  receiptEmailSentAt?: string | null;
   currentLocation: string;
   checkpoints: Checkpoint[];
   exceptionFollowUp: ExceptionFollowUp;
@@ -127,6 +136,7 @@ export interface CreateShipmentInput {
   trackingNumber: string;
   /** Any TrackingMore courier code; omitted -> the default courier. */
   carrierCode?: string;
+  direction?: 'outbound' | 'inbound';
   productDetails?: Partial<ProductDetails>;
   customerInfo?: Partial<CustomerInfo>;
   shippingDate?: string;

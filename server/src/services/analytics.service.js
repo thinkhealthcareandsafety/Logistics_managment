@@ -306,7 +306,8 @@ function endOfDay(date) {
  * and plenty fast at this scale.
  */
 async function getAnalyticsSummary({ userId, from, to }) {
-  const query = { createdBy: userId };
+  // Deliveries to clients only - purchases coming in are on their own board.
+  const query = { createdBy: userId, direction: { $ne: 'inbound' } };
   if (from || to) {
     query.createdAt = {};
     if (from) query.createdAt.$gte = new Date(from);

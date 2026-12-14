@@ -86,6 +86,13 @@ const shipmentSchema = new mongoose.Schema(
     carrierName: { type: String, default: '' },
     trackingMoreId: { type: String, default: '' },
 
+    /**
+     * outbound: we're sending it to a client (the default). inbound: something we bought
+     * or imported, coming to us - customerInfo is then the supplier, and no client
+     * messages or Zoho sales-invoice matching apply.
+     */
+    direction: { type: String, enum: ['outbound', 'inbound'], default: 'outbound' },
+
     productDetails: { type: productDetailsSchema, default: () => ({}) },
     customerInfo: { type: customerInfoSchema, default: () => ({}) },
 
@@ -181,7 +188,12 @@ const shipmentSchema = new mongoose.Schema(
       relation: { type: String, default: '' },
       condition: { type: String, default: '' },
       via: { type: String, default: '' },
+      /** Ticked on the receipt: invoice / delivery challan came with the parcel. */
+      invoiceReceived: { type: Boolean, default: null },
+      challanReceived: { type: Boolean, default: null },
     },
+    /** Last time the receipt link was emailed to the client - in the automatic "Delivered" email, or by hand. */
+    receiptEmailSentAt: { type: Date, default: null },
     /** Last time this AWB was (re-)registered with TrackingMore - at most once a day. */
     trackingRegisterTriedAt: { type: Date, default: null },
     /** The last courier check asked TrackingMore and it didn't know this AWB (not registered in this account). */

@@ -27,6 +27,13 @@ const deliveryReceiptSchema = new mongoose.Schema(
     relationNote: { type: String, default: '', trim: true, maxlength: 80 },
     phone: { type: String, default: '', trim: true, maxlength: 20 },
     condition: { type: String, enum: CONDITIONS, default: 'good' },
+    /** What the receiver ticked: the parcel itself, and the papers that should travel with it. */
+    // null on receipts from before the ticks existed - unknown, not "not received".
+    checks: {
+      parcel: { type: Boolean, default: null },
+      invoice: { type: Boolean, default: null },
+      challan: { type: Boolean, default: null },
+    },
     remarks: { type: String, default: '', trim: true, maxlength: 500 },
     /** When the parcel was taken in - the receiver's own time, which may be before they had internet. */
     receivedAt: { type: Date, required: true },

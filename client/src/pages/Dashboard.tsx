@@ -53,6 +53,8 @@ export function Dashboard() {
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [showAddDialog, setShowAddDialog] = useState(false);
+  // "Add incoming" on the Incoming board opens the same dialog, set to a purchase coming to us.
+  const [addInbound, setAddInbound] = useState(false);
   // "Scan label" opens the file picker straight away; the chosen photo opens the Add dialog.
   const [labelFile, setLabelFile] = useState<File | null>(null);
   const labelInputRef = useRef<HTMLInputElement>(null);
@@ -121,6 +123,9 @@ export function Dashboard() {
   const active = useMemo(() => activeShipments || [], [activeShipments]);
   const archive = useMemo(() => archivedShipments || [], [archivedShipments]);
   const shelf = archived ? archive : active;
+  // Going out to clients vs bought / imported and coming to us - each has its own board.
+  const outgoing = useMemo(() => active.filter((s) => s.direction !== 'inbound'), [active]);
+  const incoming = useMemo(() => active.filter((s) => s.direction === 'inbound'), [active]);
   const attention = useMemo(() => active.filter(needsAttention), [active]);
 
   // Couriers on this shelf, busiest first - the filter only appears with 2+.
@@ -168,7 +173,7 @@ export function Dashboard() {
     let dueTomorrow = 0;
     let onRoad = 0;
     let awaitingPickup = 0;
-    for (const s of active) {
+    for (const s of outgoing) {
       if (s.status === 'delivered') continue;
       inFlight += 1;
       if (s.status === 'in_transit' || s.status === 'out_for_delivery') onRoad += 1;
@@ -180,7 +185,7 @@ export function Dashboard() {
     }
     const held = attention.filter((s) => s.status === 'exception').length;
     return { inFlight, units, dueToday, dueTomorrow, onRoad, awaitingPickup, held, late: attention.length - held };
-  }, [active, attention]);
+  }, [outgoing, attention]);
 
   const visible = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -401,7 +406,29 @@ export function Dashboard() {
       </section>
 
       {/* ───────── Board: in transit / out for delivery / delivered ───────── */}
-      {isLoading ? <BoardSkeleton /> : <ShipmentBoard shipments={active} />}
+      {isLoading ? <BoardSkeleton /> : <ShipmentBoard shipments={outgoing} />}
+
+      {/* ───────── Incoming: things we've bought or imported, on their way to us ───────── */}
+      {isLoading ? (
+        <BoardSkeleton />
+      ) : (
+        <ShipmentBoard
+          direction="inbound"
+          shipments={incoming}
+          action={
+            <button
+              className="btn-secondary inline-flex h-8 items-center gap-1.5 px-2.5 py-0 text-[13px]"
+              onClick={() => {
+                setAddInbound(true);
+                setShowAddDialog(true);
+              }}
+            >
+              <PlusIcon />
+              Add incoming
+            </button>
+          }
+        />
+      )}
 
       {/* ───────── Shipments panel ───────── */}
       <section ref={listTopRef} className="scroll-mt-20 overflow-hidden rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
@@ -682,8 +709,10 @@ export function Dashboard() {
       {showAddDialog && (
         <AddShipmentDialog
           initialLabel={labelFile}
+          initialDirection={addInbound ? 'inbound' : 'outbound'}
           onClose={() => {
             setShowAddDialog(false);
+            setAddInbound(false);
             setLabelFile(null);
           }}
         />

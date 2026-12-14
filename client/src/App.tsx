@@ -13,6 +13,7 @@ const page = <K extends string>(load: () => Promise<Record<K, React.ComponentTyp
   lazy(() => load().then((m) => ({ default: m[name] })));
 const Landing = page(() => import('./pages/Landing'), 'Landing');
 const Dashboard = page(() => import('./pages/Dashboard'), 'Dashboard');
+const DeliveryConfirmations = page(() => import('./pages/DeliveryConfirmations'), 'DeliveryConfirmations');
 const ShipmentDetail = page(() => import('./pages/ShipmentDetail'), 'ShipmentDetail');
 const Settings = page(() => import('./pages/Settings'), 'Settings');
 const Analytics = page(() => import('./pages/Analytics'), 'Analytics');
@@ -90,6 +91,7 @@ export default function App() {
           }
         >
           <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/delivery-confirmations" element={<DeliveryConfirmations />} />
           <Route path="/analytics" element={<Analytics />} />
           <Route path="/couriers" element={<Couriers />} />
           <Route path="/stock" element={<Stock key="zoho" />} />

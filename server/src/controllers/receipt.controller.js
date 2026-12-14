@@ -104,7 +104,6 @@ const deleteReceipt = asyncHandler(async (req, res) => {
  */
 const getDeliveredPreview = asyncHandler(async (req, res) => {
   const { customerLinks } = require('../services/customerNotification.service');
-  const { buildDeliveryText } = require('../services/whatsapp.service');
   const { buildDeliveryFeedbackEmail } = require('../services/email.service');
   const shipment = await ownShipment(req);
   const { trackingUrl, feedbackUrl } = customerLinks(shipment);
@@ -112,15 +111,41 @@ const getDeliveredPreview = asyncHandler(async (req, res) => {
   res.json({
     receiptUrl,
     feedbackUrl,
-    whatsapp: buildDeliveryText({ shipment, trackingUrl, feedbackUrl, receiptUrl }),
     email: buildDeliveryFeedbackEmail({ shipment, trackingUrl, feedbackUrl, receiptUrl }),
   });
 });
 
-/** Whether the "Delivered" thank-you carries the receipt link, and whether WhatsApp is paused. */
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Emails the receipt link to the client now. `to` (optional) is an address typed in when
+ * the shipment has none - it's saved on the shipment for next time.
+ */
+const emailReceiptLink = asyncHandler(async (req, res) => {
+  const { sendReceiptRequestEmail, isEmailConfigured } = require('../services/email.service');
+  const shipment = await ownShipment(req);
+  if (shipment.receipt?.confirmedAt) throw new ApiError(409, 'This delivery is already confirmed');
+  if (!isEmailConfigured()) throw new ApiError(503, 'Email isn’t set up on the server yet (SMTP settings), so nothing can be sent');
+  const typed = typeof req.body?.to === 'string' ? req.body.to.trim().slice(0, 200) : '';
+  const to = typed || shipment.customerInfo?.email || '';
+  if (!to) throw new ApiError(422, 'This shipment has no client email - enter one to send the link');
+  if (!EMAIL_RE.test(to)) throw new ApiError(400, 'That email address doesn’t look right');
+  const sent = await sendReceiptRequestEmail({ to, shipment, receiptUrl: await receiptLink(shipment) });
+  if (!sent) throw new ApiError(502, 'The email could not be sent - try again in a minute');
+  if (typed && !shipment.customerInfo?.email) shipment.set('customerInfo.email', typed);
+  shipment.receiptEmailSentAt = new Date();
+  await shipment.save();
+  res.json({ sent: true, to, sentAt: shipment.receiptEmailSentAt });
+});
+
+/**
+ * Whether email can go out from this server. The receipt link always rides in the
+ * automatic "Delivered" email now; it's never sent on WhatsApp.
+ */
 async function receiptSettingsView() {
   const settings = await StockSettings.get();
-  return { inDeliveredMessage: settings.receiptInDeliveredMessage === true, whatsappPaused: settings.whatsappPaused !== false };
+  const { isEmailConfigured } = require('../services/email.service');
+  return { inDeliveredMessage: true, emailConfigured: isEmailConfigured(), whatsappPaused: settings.whatsappPaused !== false };
 }
 
 const getReceiptSettings = asyncHandler(async (req, res) => res.json(await receiptSettingsView()));
@@ -142,4 +167,5 @@ module.exports = {
   getReceiptSettings,
   updateReceiptSettings,
   getDeliveredPreview,
+  emailReceiptLink,
 };

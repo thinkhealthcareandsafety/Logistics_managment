@@ -21,7 +21,9 @@ function markHandled(shipment) {
   shipment.checkpoints.push({
     status: self ? 'delivered' : 'in_transit',
     statusRaw: 'manual',
-    description: self ? 'Collected from the office by the client (self pickup)' : `Sent by ${shipment.carrierName || shipment.carrierCode} - not tracked by a courier`,
+    description: self
+      ? shipment.direction === 'inbound' ? 'Collected from the supplier by us (self pickup)' : 'Collected from the office by the client (self pickup)'
+      : `Sent by ${shipment.carrierName || shipment.carrierCode} - not tracked by a courier`,
     checkpointTime: at,
     source: 'manual',
   });
@@ -41,8 +43,9 @@ async function registerShipment(payload, userId) {
   });
 
   // Booked goods leave the shelf: if the product code is linked to a stock line, take
-  // the quantity off now. Runs for every entry path (manual, CSV, ingest API).
-  await deductForShipment(shipment, userId);
+  // the quantity off now. Runs for every entry path (manual, CSV, ingest API). Not for
+  // something we bought that's coming in - that goes on the shelf when it's received.
+  if (shipment.direction !== 'inbound') await deductForShipment(shipment, userId);
 
   // Self pickup / Porter / transport: nothing to track - no TrackingMore call, no credit.
   if (!isTrackable(shipment.carrierCode)) {

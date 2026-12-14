@@ -24,13 +24,14 @@ const AssistantWidget = lazy(() => import('./assistant/AssistantWidget').then((m
 const NAV: { to: string; label: string; short?: string; icon: TabIconName; match: string[] }[] = [
   // A shipment's detail page is part of Shipments, so the tab stays lit there.
   { to: '/dashboard', label: 'Shipments', icon: 'truck', match: ['/dashboard', '/shipments'] },
+  { to: '/delivery-confirmations', label: 'Delivery confirmation', short: 'Receipts', icon: 'check', match: ['/delivery-confirmations'] },
   { to: '/stock', label: 'Stock', icon: 'box', match: ['/stock'] },
   { to: '/manual-stock', label: 'Manual stock', short: 'Manual', icon: 'clipboard', match: ['/manual-stock'] },
   { to: '/couriers', label: 'Couriers', icon: 'route', match: ['/couriers'] },
   { to: '/analytics', label: 'Analytics', icon: 'chart', match: ['/analytics'] },
 ];
 
-type TabIconName = 'truck' | 'box' | 'clipboard' | 'route' | 'chart';
+type TabIconName = 'truck' | 'check' | 'box' | 'clipboard' | 'route' | 'chart';
 
 /** The phone tab bar's icons - filled in lightly when that tab is open. */
 function TabIcon({ name, active }: { name: TabIconName; active: boolean }) {
@@ -44,6 +45,13 @@ function TabIcon({ name, active }: { name: TabIconName; active: boolean }) {
           <path d="M14 9.5h3.6l3.4 3.4v2.6h-7" />
           <circle cx="7" cy="17.5" r="1.8" />
           <circle cx="17.5" cy="17.5" r="1.8" />
+        </svg>
+      );
+    case 'check':
+      return (
+        <svg {...p}>
+          <rect x="4" y="4" width="16" height="16" rx="3" fill={fill} fillOpacity={0.12} />
+          <path d="m8.5 12.5 2.5 2.5 4.5-5.5" />
         </svg>
       );
     case 'box':
@@ -185,7 +193,7 @@ export function Layout() {
       {/* Phones: the main tabs at the bottom, in thumb reach, like an installed app. */}
       <nav
         aria-label="Main"
-        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur sm:hidden"
+        className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-6 border-t border-slate-200 bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur sm:hidden"
       >
         {nav.map((item) => (
           <NavLink

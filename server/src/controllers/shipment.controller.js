@@ -30,6 +30,7 @@ const createShipment = asyncHandler(async (req, res) => {
       customerInfo,
       shippingDate,
       estimatedDelivery,
+      direction: req.body.direction === 'inbound' ? 'inbound' : 'outbound',
       ...commercialFields(req.body),
     },
     req.userId
@@ -120,6 +121,10 @@ const updateShipment = asyncHandler(async (req, res) => {
   const updates = {};
   for (const field of allowedFields) {
     if (req.body[field] !== undefined) updates[field] = req.body[field];
+  }
+  if (req.body.direction !== undefined) {
+    if (!['outbound', 'inbound'].includes(req.body.direction)) throw new ApiError(400, 'direction must be outbound or inbound');
+    updates.direction = req.body.direction;
   }
   if (req.body.isBeingFollowedUp !== undefined) {
     updates['exceptionFollowUp.isBeingFollowedUp'] = req.body.isBeingFollowedUp;

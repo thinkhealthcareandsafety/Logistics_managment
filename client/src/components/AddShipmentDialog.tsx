@@ -11,6 +11,9 @@ import type { DeliveryAddress, LabelDraft, LabelField } from '../types/shipment'
 import { Spinner } from './ui/Loading';
 import { Link } from 'react-router-dom';
 import { shipmentsApi, type ExistingAwb } from '../api/shipments';
+import { SegmentedControl } from './SegmentedControl';
+
+type Direction = 'outbound' | 'inbound';
 
 const toNumberOrNull = (v: string) => (v.trim() === '' ? null : Number(v));
 
@@ -79,8 +82,19 @@ function readLastCourier(): string {
   }
 }
 
-export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => void; initialLabel?: File | null }) {
+export function AddShipmentDialog({
+  onClose,
+  initialLabel,
+  initialDirection = 'outbound',
+}: {
+  onClose: () => void;
+  initialLabel?: File | null;
+  /** inbound: something we bought or imported, coming to us from a supplier. */
+  initialDirection?: Direction;
+}) {
   const createShipment = useCreateShipment();
+  const [direction, setDirection] = useState<Direction>(initialDirection);
+  const inbound = direction === 'inbound';
 
   const [form, setForm] = useState<FormState>({
     trackingNumber: '',
@@ -195,6 +209,7 @@ export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => vo
     const ok = await createShipment.mutateAsync({
       trackingNumber: form.trackingNumber.trim(),
       carrierCode,
+      direction,
       productDetails: {
         name: form.productName,
         sku: form.sku,
@@ -239,8 +254,12 @@ export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => vo
   return (
     <Modal
       size="lg"
-      title="Add shipment"
-      description="Only the AWB and courier are needed. The courier fills in the route and scans once tracking starts."
+      title={inbound ? 'Add incoming shipment' : 'Add shipment'}
+      description={
+        inbound
+          ? 'Something we bought or imported, on its way to us. Only the supplier’s AWB and courier are needed.'
+          : 'Only the AWB and courier are needed. The courier fills in the route and scans once tracking starts.'
+      }
       onClose={onClose}
       footer={
         <>
@@ -259,12 +278,27 @@ export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => vo
             className="btn-primary h-9 px-4 py-0 text-[13px]"
           >
             {createShipment.isPending && <Spinner />}
-            {createShipment.isPending ? 'Adding…' : 'Add shipment'}
+            {createShipment.isPending ? 'Adding…' : inbound ? 'Add incoming' : 'Add shipment'}
           </button>
         </>
       }
     >
       <form ref={formRef} id="add-shipment-form" onSubmit={handleSubmit} className="space-y-6">
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl<Direction>
+            label="Which way is this shipment going?"
+            value={direction}
+            onChange={(d) => {
+              setAutoAddIn(null);
+              setDirection(d);
+            }}
+            segments={[
+              { value: 'outbound', label: 'Sending to a client' },
+              { value: 'inbound', label: 'Coming to us (purchase / import)' },
+            ]}
+          />
+        </div>
+
         <LabelScanner initialFile={initialLabel} onDraft={applyDraft} countFilled={countFilled} />
 
         {existing && (
@@ -373,7 +407,7 @@ export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => vo
             <FormField label="Product name" htmlFor="ship-product" optional>
               <input id="ship-product" value={form.productName} onChange={(e) => update('productName', e.target.value)} className={clsx('input', flag('productName'))} />
             </FormField>
-            <FormField label="Product code" htmlFor="ship-sku" optional hint="Links to a stock line to deduct it automatically">
+            <FormField label="Product code" htmlFor="ship-sku" optional hint={inbound ? 'Your stock code for it, if you keep one' : 'Links to a stock line to deduct it automatically'}>
               <input
                 id="ship-sku"
                 value={form.sku}
@@ -421,7 +455,7 @@ export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => vo
           </div>
         </Section>
 
-        <Section title="Customer">
+        <Section title={inbound ? 'Supplier' : 'Customer'} hint={inbound ? 'Who it’s coming from. They won’t be sent any messages.' : undefined}>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <FormField label="Name" htmlFor="ship-cust-name" optional>
               <input id="ship-cust-name" value={form.customerName} onChange={(e) => update('customerName', e.target.value)} className={clsx('input', flag('customerName'))} />
@@ -442,13 +476,15 @@ export function AddShipmentDialog({ onClose, initialLabel }: { onClose: () => vo
         </Section>
 
         <Section
-          title="Delivery address"
+          title={inbound ? 'Coming to' : 'Delivery address'}
           hint={
             unsure.has('address') || unsure.has('pincode')
               ? unsure.has('address') && unsure.has('pincode')
                 ? 'The address and pincode were hard to read on the label - check them.'
                 : `The ${unsure.has('pincode') ? 'pincode' : 'address'} was hard to read on the label - check it.`
-              : 'If you leave this empty, the courier’s destination city is shown instead.'
+              : inbound
+                ? 'Which office or warehouse it’s coming to. Leave empty for the courier’s destination city.'
+                : 'If you leave this empty, the courier’s destination city is shown instead.'
           }
           warn={unsure.has('address') || unsure.has('pincode')}
         >

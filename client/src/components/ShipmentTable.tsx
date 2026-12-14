@@ -123,7 +123,10 @@ export function ShipmentTable({
               </td>
 
               <td className="hidden min-w-0 py-3 pr-4 lg:table-cell">
-                <p className="truncate font-medium text-slate-800">{shipment.customerInfo?.name || '—'}</p>
+                <p className="truncate font-medium text-slate-800">
+                  {shipment.direction === 'inbound' && <IncomingTag />}
+                  {shipment.customerInfo?.name || '—'}
+                </p>
                 <p className="mt-0.5 truncate text-slate-500" title="Last scan">
                   {shipment.currentLocation || (shipment.status === 'delivered' ? 'No courier scans' : 'Awaiting first scan')}
                 </p>
@@ -255,5 +258,14 @@ function Checkbox({
       className="block h-4 w-4 cursor-pointer accent-brand-800"
       aria-label={label}
     />
+  );
+}
+
+/** Marks a purchase coming to us, so it isn't read as a delivery to a client. */
+export function IncomingTag() {
+  return (
+    <span className="mr-1.5 inline-flex rounded bg-violet-50 px-1.5 py-px align-[1px] text-[10px] font-semibold uppercase tracking-wide text-violet-700 ring-1 ring-inset ring-violet-200" title="Bought / imported - coming to us from this supplier">
+      Incoming
+    </span>
   );
 }

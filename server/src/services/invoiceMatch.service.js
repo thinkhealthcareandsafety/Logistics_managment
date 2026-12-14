@@ -90,6 +90,8 @@ async function matchInvoices() {
   // Recent shipments, plus any shipment with an invoice number (the master-sheet history).
   const shipments = await Shipment.find({
     'zohoInvoice.invoiceId': { $in: ['', null] },
+    // Zoho invoices are our sales; a purchase coming in has none.
+    direction: { $ne: 'inbound' },
     $and: [
       { $or: [{ freightAmount: null }, { 'ewayBill.number': { $in: ['', null] } }] },
       { $or: [{ createdAt: { $gte: recent } }, { 'booking.invoiceNumber': { $nin: ['', null] } }] },

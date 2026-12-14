@@ -8,19 +8,36 @@ import { ShipmentsWhatsAppDialog } from './ShipmentsWhatsAppDialog';
 import { WhatsAppIcon } from './stock/ShareStockDialog';
 import { Pagination } from './ui/Pagination';
 
-type Column = Extract<ShipmentStatus, 'in_transit' | 'out_for_delivery' | 'delivered'>;
+type Direction = 'outbound' | 'inbound';
+type BoardCol = { key: string; statuses: ShipmentStatus[]; label: string; dot: string };
 
-const COLUMNS: { status: Column; label: string; dot: string }[] = [
-  { status: 'in_transit', label: 'In transit', dot: 'bg-sky-500' },
-  { status: 'out_for_delivery', label: 'Out for delivery', dot: 'bg-amber-500' },
-  { status: 'delivered', label: 'Delivered', dot: 'bg-emerald-500' },
-];
+/**
+ * Going out to clients: what's moving and what's delivered (not-yet-picked-up and held
+ * shipments are in the summary above). Coming in from suppliers: there's no summary, so
+ * the board shows everything - waiting for the supplier to dispatch, and held ones in transit.
+ */
+const COLUMNS: Record<Direction, BoardCol[]> = {
+  outbound: [
+    { key: 'in_transit', statuses: ['in_transit'], label: 'In transit', dot: 'bg-sky-500' },
+    { key: 'out_for_delivery', statuses: ['out_for_delivery'], label: 'Out for delivery', dot: 'bg-amber-500' },
+    { key: 'delivered', statuses: ['delivered'], label: 'Delivered', dot: 'bg-emerald-500' },
+  ],
+  inbound: [
+    { key: 'pending', statuses: ['pending'], label: 'Awaiting dispatch', dot: 'bg-slate-400' },
+    { key: 'in_transit', statuses: ['in_transit', 'exception'], label: 'On the way', dot: 'bg-sky-500' },
+    { key: 'out_for_delivery', statuses: ['out_for_delivery'], label: 'Out for delivery', dot: 'bg-amber-500' },
+    { key: 'delivered', statuses: ['delivered'], label: 'Received', dot: 'bg-emerald-500' },
+  ],
+};
 
 /** How it reached the client - so a month's count says what it's made of. */
 type Kind = 'courier' | 'self' | 'hand';
 const HAND = ['porter', 'transport', 'bus', 'other', 'skyking-india'];
 const kindOf = (s: Shipment): Kind => (s.carrierCode === 'self' ? 'self' : HAND.includes(s.carrierCode) ? 'hand' : 'courier');
-const KIND_LABEL: Record<Kind | 'all' | 'dupes', string> = { all: 'All', courier: 'By courier', self: 'Self pickup', hand: 'Porter / transport', dupes: 'Possible doubles' };
+const KIND_LABEL: Record<Direction, Record<Kind | 'all' | 'dupes', string>> = {
+  outbound: { all: 'All', courier: 'By courier', self: 'Self pickup', hand: 'Porter / transport', dupes: 'Possible doubles' },
+  inbound: { all: 'All', courier: 'By courier', self: 'We collected', hand: 'Porter / transport', dupes: 'Possible doubles' },
+};
 const istDay = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(d);
 const normName = (v?: string) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -67,19 +84,35 @@ function locationOf(s: Shipment): string {
 }
 
 /**
- * Three columns - in transit, out for delivery, delivered - each shipment with its
- * customer and where it is now. Delivered can be narrowed to one month.
+ * Columns by stage - in transit, out for delivery, delivered - each shipment with its
+ * customer (or, coming in, its supplier) and where it is now. Delivered can be narrowed
+ * to one month.
  */
-export function ShipmentBoard({ shipments }: { shipments: Shipment[] }) {
+export function ShipmentBoard({
+  shipments,
+  direction = 'outbound',
+  action = null,
+}: {
+  shipments: Shipment[];
+  direction?: Direction;
+  /** A button for the header, e.g. "Add incoming". */
+  action?: ReactNode;
+}) {
+  const columns = COLUMNS[direction];
+  const kindLabel = KIND_LABEL[direction];
   const byStatus = useMemo(() => {
-    const out: Record<Column, Shipment[]> = { in_transit: [], out_for_delivery: [], delivered: [] };
-    for (const s of shipments) if (s.status in out) out[s.status as Column].push(s);
+    const out: Record<string, Shipment[]> = Object.fromEntries(columns.map((c) => [c.key, []]));
+    for (const s of shipments) {
+      const col = columns.find((c) => c.statuses.includes(s.status));
+      if (col) out[col.key].push(s);
+    }
     const time = (s: Shipment) => new Date(s.lastCheckedAt || s.updatedAt || s.createdAt).getTime();
-    out.in_transit.sort((a, b) => time(b) - time(a));
-    out.out_for_delivery.sort((a, b) => time(b) - time(a));
-    out.delivered.sort((a, b) => (deliveredOn(b)?.getTime() ?? 0) - (deliveredOn(a)?.getTime() ?? 0));
-    return out;
-  }, [shipments]);
+    for (const c of columns) {
+      if (c.key === 'delivered') out[c.key].sort((a, b) => (deliveredOn(b)?.getTime() ?? 0) - (deliveredOn(a)?.getTime() ?? 0));
+      else out[c.key].sort((a, b) => time(b) - time(a));
+    }
+    return out as Record<string, Shipment[]> & { delivered: Shipment[] };
+  }, [shipments, columns]);
 
   // Months that have deliveries, newest first, with their counts.
   const months = useMemo(() => {
@@ -118,24 +151,33 @@ export function ShipmentBoard({ shipments }: { shipments: Shipment[] }) {
   return (
     <section className="rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
       {share && <ShipmentsWhatsAppDialog fixed shipments={share.shipments} scope={share.scope} onClose={() => setShare(null)} />}
-      <div className="border-b border-slate-200 px-4 py-3">
-        <h2 className="text-[15px] font-semibold text-slate-950">Shipment board</h2>
-        <p className="mt-0.5 text-[13px] text-slate-500">Where each shipment is right now, by stage.</p>
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 px-4 py-3">
+        <div className="min-w-0">
+          <h2 className="text-[15px] font-semibold text-slate-950">{direction === 'inbound' ? 'Incoming board' : 'Shipment board'}</h2>
+          <p className="mt-0.5 text-[13px] text-slate-500">
+            {direction === 'inbound'
+              ? 'Things we’ve bought or imported, on their way to us - by stage.'
+              : 'Where each shipment is right now, by stage.'}
+          </p>
+        </div>
+        {action}
       </div>
-      <div className="grid grid-cols-1 divide-y divide-slate-200 md:grid-cols-3 md:divide-x md:divide-y-0">
-        {COLUMNS.map((col) => {
-          const list = col.status === 'delivered' ? shownDelivered : byStatus[col.status];
+      <div className={clsx('grid grid-cols-1 divide-y divide-slate-200 md:divide-x md:divide-y-0', columns.length === 4 ? 'md:grid-cols-4' : 'md:grid-cols-3')}>
+        {columns.map((col) => {
+          const isDelivered = col.key === 'delivered';
+          const list = isDelivered ? shownDelivered : byStatus[col.key];
           return (
             <BoardColumn
-              key={col.status}
+              key={col.key}
               label={col.label}
               dot={col.dot}
               count={list.length}
               shipments={list}
-              resetKey={col.status === 'delivered' ? `${chosenMonth}|${kind}` : ''}
-              doubles={col.status === 'delivered' ? doubles : undefined}
+              resetKey={isDelivered ? `${chosenMonth}|${kind}` : ''}
+              doubles={isDelivered ? doubles : undefined}
+              who={direction === 'inbound' ? 'supplier' : 'client'}
               breakdown={
-                col.status === 'delivered' && delivered.length > 0 ? (
+                isDelivered && delivered.length > 0 ? (
                   <div className="flex flex-wrap gap-1 border-b border-slate-100 bg-slate-50/40 px-4 py-2" role="group" aria-label="What the delivered count is made of">
                     {(['all', 'courier', 'self', 'hand', 'dupes'] as const)
                       .filter((k) => k === 'all' || kindCounts[k] > 0)
@@ -152,7 +194,7 @@ export function ShipmentBoard({ shipments }: { shipments: Shipment[] }) {
                               : k === 'dupes' ? 'border-amber-200 bg-white text-amber-800 hover:bg-amber-50' : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                           )}
                         >
-                          {KIND_LABEL[k]} {kindCounts[k]}
+                          {kindLabel[k]} {kindCounts[k]}
                         </button>
                       ))}
                   </div>
@@ -161,13 +203,15 @@ export function ShipmentBoard({ shipments }: { shipments: Shipment[] }) {
               onShare={() =>
                 setShare({
                   shipments: list,
-                  scope: col.status === 'delivered' ? `Delivered · ${chosenMonth === 'all' ? 'all months' : monthLabel(chosenMonth)}${kind === 'all' ? '' : ` · ${KIND_LABEL[kind]}`}` : col.label,
+                  scope: `${direction === 'inbound' ? 'Incoming · ' : ''}${
+                    isDelivered ? `${col.label} · ${chosenMonth === 'all' ? 'all months' : monthLabel(chosenMonth)}${kind === 'all' ? '' : ` · ${kindLabel[kind]}`}` : col.label
+                  }`,
                 })
               }
               control={
-                col.status === 'delivered' && months.length > 0 ? (
+                isDelivered && months.length > 0 ? (
                   <label className="relative">
-                    <span className="sr-only">Delivered in month</span>
+                    <span className="sr-only">{col.label} in month</span>
                     <select
                       value={chosenMonth}
                       onChange={(e) => setMonth(e.target.value)}
@@ -204,6 +248,7 @@ function BoardColumn({
   onShare,
   breakdown = null,
   doubles,
+  who = 'client',
 }: {
   label: string;
   dot: string;
@@ -215,6 +260,8 @@ function BoardColumn({
   onShare: () => void;
   breakdown?: ReactNode;
   doubles?: Set<string>;
+  /** Whose name the card leads with - the client, or for incoming goods the supplier. */
+  who?: 'client' | 'supplier';
 }) {
   const [paged, setPaged] = useState({ key: resetKey, page: 1 });
   const pageCount = Math.max(1, Math.ceil(shipments.length / PAGE));
@@ -258,6 +305,13 @@ function BoardColumn({
             <li key={s._id}>
               <Link to={`/shipments/${s._id}`} className="block px-4 py-2.5 transition hover:bg-slate-50 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand-600">
                 <p className="truncate text-[13px] font-medium text-slate-900">{s.customerInfo?.name || s.productDetails?.name || s.trackingNumber}</p>
+                {/* Coming in, what was bought matters as much as who it's from. */}
+                {who === 'supplier' && s.customerInfo?.name && s.productDetails?.name && (
+                  <p className="truncate text-[12px] text-slate-600">
+                    {s.productDetails.name}
+                    {s.productDetails.quantity > 1 ? ` × ${s.productDetails.quantity}` : ''}
+                  </p>
+                )}
                 <p className={clsx('mt-0.5 flex items-center gap-1 truncate text-[12px]', where ? 'text-slate-600' : 'text-slate-400')}>
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="shrink-0" aria-hidden>
                     <path d="M12 21s-7-5.5-7-11a7 7 0 1 1 14 0c0 5.5-7 11-7 11Z" />
@@ -270,8 +324,9 @@ function BoardColumn({
                   {s.carrierName ? ` · ${s.carrierName}` : ''}
                   {on ? ` · ${shortDate(on)}` : ''}
                 </p>
+                {s.status === 'exception' && <p className="mt-0.5 truncate text-[11px] font-medium text-red-700">Held up - check with the courier</p>}
                 {doubles?.has(s._id) && (
-                  <p className="mt-0.5 truncate text-[11px] font-medium text-amber-700" title="Same AWB, or same client, courier and day as another delivered record - open it and delete the extra one if it's the same delivery">
+                  <p className="mt-0.5 truncate text-[11px] font-medium text-amber-700" title={`Same AWB, or same ${who}, courier and day as another delivered record - open it and delete the extra one if it's the same delivery`}>
                     Possible double entry
                   </p>
                 )}

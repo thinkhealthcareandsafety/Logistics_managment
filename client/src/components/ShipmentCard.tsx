@@ -11,6 +11,7 @@ import { deliverTo, deliveredOn, deliveryVerdict, ewayBillApplies, ewayBillMissi
 import { EditDeliveryDialog } from './EditDeliveryDialog';
 import { useCarriers } from '../hooks/useCarriers';
 import { CourierLogo } from './CourierPicker';
+import { IncomingTag } from './ShipmentTable';
 
 /**
  * One consignment at a glance: identity, what's in it, how far along it is, when it's
@@ -59,7 +60,8 @@ export function ShipmentCard({
           {shipment.productDetails?.name || 'Unnamed product'}
         </p>
         <p className="mt-0.5 truncate text-[13px] text-slate-500">
-          {shipment.customerInfo?.name || 'No customer set'}
+          {shipment.direction === 'inbound' && <IncomingTag />}
+          {shipment.customerInfo?.name || (shipment.direction === 'inbound' ? 'No supplier set' : 'No customer set')}
           {qty ? ` · ${qty} unit${qty === 1 ? '' : 's'}` : ''}
         </p>
         {ewayBillApplies(shipment) && (

@@ -33,6 +33,10 @@ export interface ReceiptDraft {
   phone: string;
   condition: Condition;
   remarks: string;
+  /** Ticked by the receiver: the parcel itself, and the papers that should come with it. */
+  parcelReceived: boolean;
+  invoiceReceived: boolean;
+  challanReceived: boolean;
 }
 
 export interface ReceiptSubmission extends ReceiptDraft {
@@ -43,7 +47,24 @@ export interface ReceiptSubmission extends ReceiptDraft {
   location?: { lat: number; lng: number; accuracy: number };
 }
 
-export const EMPTY_DRAFT: ReceiptDraft = { receivedBy: '', relation: '', relationNote: '', phone: '', condition: 'good', remarks: '' };
+export const EMPTY_DRAFT: ReceiptDraft = {
+  receivedBy: '',
+  relation: '',
+  relationNote: '',
+  phone: '',
+  condition: 'good',
+  remarks: '',
+  parcelReceived: false,
+  invoiceReceived: false,
+  challanReceived: false,
+};
+
+/** The ticks on the form - what arrived. Only the parcel is required. */
+export const RECEIPT_CHECKS: { key: 'parcelReceived' | 'invoiceReceived' | 'challanReceived'; label: string; hi: string; required?: boolean }[] = [
+  { key: 'parcelReceived', label: 'Parcel received', hi: 'पार्सल मिल गया', required: true },
+  { key: 'invoiceReceived', label: 'Invoice received with the parcel', hi: 'पार्सल के साथ इनवॉइस (बिल) मिला' },
+  { key: 'challanReceived', label: 'Delivery challan received with the parcel', hi: 'पार्सल के साथ डिलीवरी चालान मिला' },
+];
 const MAX_PHOTOS = 3;
 
 function Label({ children, hi, htmlFor, bilingual }: { children: ReactNode; hi: string; htmlFor?: string; bilingual: boolean }) {
@@ -73,7 +94,8 @@ export function ReceiptForm({
   onSubmit: (submission: ReceiptSubmission) => Promise<void>;
   submitLabel: string;
 }) {
-  const [draft, setDraft] = useState<ReceiptDraft>(initial);
+  // A draft saved on the phone before the ticks existed still gets them.
+  const [draft, setDraft] = useState<ReceiptDraft>(() => ({ ...EMPTY_DRAFT, ...initial }));
   const [photos, setPhotos] = useState<{ blob: Blob; url: string }[]>([]);
   const [signed, setSigned] = useState(false);
   // Staff only: a picture of the signature the client sent, instead of drawing it.
@@ -120,6 +142,7 @@ export function ReceiptForm({
     setError('');
     if (draft.receivedBy.trim().length < 2) return setError('Enter the name of the person receiving the parcel');
     if (!draft.relation) return setError('Choose who is receiving it');
+    if (!draft.parcelReceived) return setError('Tick “Parcel received” to confirm the delivery');
     if (!photos.length) return setError('Add at least one photo of the parcel or the person receiving it');
     const sig = signatureFile?.blob || (await signature.current?.toBlob());
     if (!sig) return setError('Please sign in the box');
@@ -229,6 +252,38 @@ export function ReceiptForm({
           )}
         </div>
       </div>
+
+      <fieldset>
+        <legend className="mb-1.5 text-[13px] font-medium text-slate-800">
+          What did you receive?{bilingual && <span className="ml-1.5 font-normal text-slate-500">· आपको क्या मिला?</span>}
+        </legend>
+        <div className="space-y-2">
+          {RECEIPT_CHECKS.map((c) => (
+            <label
+              key={c.key}
+              className={clsx(
+                'flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-[13px] transition',
+                draft[c.key] ? 'border-brand-600 bg-brand-50/60' : 'border-slate-200 hover:border-slate-300'
+              )}
+            >
+              <input type="checkbox" checked={draft[c.key]} onChange={(e) => set(c.key, e.target.checked)} className="mt-0.5 h-4 w-4 accent-brand-800" />
+              <span>
+                <span className="block font-medium text-slate-800">
+                  {c.label}
+                  {c.required && <span className="ml-1 font-normal text-slate-500">(required)</span>}
+                </span>
+                {bilingual && <span className="block text-[12px] text-slate-500">{c.hi}</span>}
+              </span>
+            </label>
+          ))}
+        </div>
+        {draft.parcelReceived && (!draft.invoiceReceived || !draft.challanReceived) && (
+          <p className="mt-1.5 text-[12px] text-amber-700">
+            Leave a box unticked if that paper didn’t come - we’ll send it to you.
+            {bilingual && <span className="block">अगर कोई कागज़ नहीं मिला तो खाली छोड़ दें - हम भेज देंगे।</span>}
+          </p>
+        )}
+      </fieldset>
 
       <div>
         <Label hi="पार्सल की हालत" bilingual={bilingual}>

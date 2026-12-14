@@ -24,14 +24,11 @@ function customerLinks(shipment) {
 }
 
 /**
- * The delivery-receipt link to put in the "Delivered" thank-you - only while that's
- * switched on and nobody has confirmed the receipt yet. Rides in the same message, so
- * it never adds a send.
+ * The delivery-receipt link for the "Delivered" email - always, until someone has
+ * confirmed the receipt. Email only: receipts are never asked for on WhatsApp.
  */
 async function deliveredReceiptUrl(shipment) {
-  const StockSettings = require('../models/StockSettings');
-  const settings = await StockSettings.findOne({ key: 'default' }).select('receiptInDeliveredMessage').lean();
-  if (!settings?.receiptInDeliveredMessage || shipment.receipt?.confirmedAt) return null;
+  if (shipment.receipt?.confirmedAt) return null;
   return require('./receipt.service').receiptLink(shipment);
 }
 
@@ -51,8 +48,11 @@ function deliveryChannels() {
  * Guarded by `deliveryNoticeSentAt` on the shipment: carriers do re-issue checkpoints,
  * and a manual re-sync shouldn't mail the same customer twice. The caller saves.
  */
+/** Something we bought, coming to us: the "customer" is the supplier - never message them. */
+const isInbound = (shipment) => shipment.direction === 'inbound';
+
 async function notifyCustomerDelivered(shipment) {
-  if (shipment.deliveryNoticeSentAt) return false;
+  if (shipment.deliveryNoticeSentAt || isInbound(shipment)) return false;
 
   const { email, phone } = shipment.customerInfo || {};
   if (!email && !phone) {
@@ -61,16 +61,18 @@ async function notifyCustomerDelivered(shipment) {
   }
 
   const { trackingUrl, feedbackUrl } = customerLinks(shipment);
-  const receiptUrl = await deliveredReceiptUrl(shipment);
+  const receiptUrl = email ? await deliveredReceiptUrl(shipment) : null;
   const results = await Promise.allSettled([
     email ? sendDeliveryFeedbackEmail({ to: email, shipment, trackingUrl, feedbackUrl, receiptUrl }) : null,
-    phone ? sendWhatsAppDeliveryMessage({ to: phone, shipment, trackingUrl, feedbackUrl, receiptUrl }) : null,
+    phone ? sendWhatsAppDeliveryMessage({ to: phone, shipment, trackingUrl, feedbackUrl, receiptUrl: null }) : null,
   ]);
 
   // Only stamp the shipment if something actually went out. If email and WhatsApp are
   // both unconfigured the customer got nothing, and the retry below tries again
   // rather than silently marking them as notified.
   const delivered = results.some((r) => r.status === 'fulfilled' && r.value === true);
+  // The receipt link went out in that email - the confirmation dashboard counts on this.
+  if (receiptUrl && results[0].status === 'fulfilled' && results[0].value === true) shipment.receiptEmailSentAt = new Date();
   if (delivered) {
     shipment.deliveryNoticeSentAt = new Date();
     logger.info(`Sent delivery thank-you + feedback request for ${shipment.trackingNumber}`);
@@ -90,7 +92,7 @@ const isRecent = (shipment) =>
  */
 async function notifyCustomerBooked(shipment) {
   const phone = shipment.customerInfo?.phone;
-  if (!env.anantya.customerUpdates || shipment.bookedNoticeSentAt || !phone || !isWhatsAppConfigured()) return false;
+  if (!env.anantya.customerUpdates || shipment.bookedNoticeSentAt || !phone || isInbound(shipment) || !isWhatsAppConfigured()) return false;
   if (shipment.status === 'delivered' || !isRecent(shipment)) return false;
   const { trackingUrl } = customerLinks(shipment);
   const ok = await sendWhatsAppBookedMessage({ to: phone, shipment, trackingUrl });
@@ -104,7 +106,7 @@ const STAGE_STAMP = { in_transit: 'inTransitNoticeSentAt', out_for_delivery: 'ou
 async function notifyCustomerStage(shipment) {
   const stamp = STAGE_STAMP[shipment.status];
   const phone = shipment.customerInfo?.phone;
-  if (!stamp || !env.anantya.customerUpdates || shipment[stamp] || !phone || !isWhatsAppConfigured()) return false;
+  if (!stamp || !env.anantya.customerUpdates || shipment[stamp] || !phone || isInbound(shipment) || !isWhatsAppConfigured()) return false;
   // Already out for delivery? "In transit" would be old news.
   if (shipment.status === 'in_transit' && shipment.outForDeliveryNoticeSentAt) return false;
   if (!isRecent(shipment)) return false;
@@ -133,6 +135,7 @@ async function retryPendingDeliveryNotices() {
     status: 'delivered',
     isArchived: false,
     deliveryNoticeSentAt: null,
+    direction: { $ne: 'inbound' },
     $or: [{ 'customerInfo.email': { $nin: [null, ''] } }, { 'customerInfo.phone': { $nin: [null, ''] } }],
   });
 

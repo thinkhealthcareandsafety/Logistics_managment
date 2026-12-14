@@ -63,6 +63,9 @@ export function ShipmentDetail() {
   const s = shipment;
   const late = getUrgency(s) === 'late' && s.status !== 'exception';
   const customer = s.customerInfo || ({} as typeof s.customerInfo);
+  // Bought / imported and coming to us: the "customer" fields hold the supplier.
+  const inbound = s.direction === 'inbound';
+  const party = inbound ? 'supplier' : 'customer';
   const qty = s.productDetails?.quantity;
   const deliveredAt = deliveredOn(s);
   const verdict = deliveryVerdict(s);
@@ -79,6 +82,13 @@ export function ShipmentDetail() {
     update.mutate(
       { id: s._id, data: { isArchived: !s.isArchived } },
       { onSuccess: () => toast.success(s.isArchived ? 'Moved back to active shipments' : 'Shipment archived') }
+    );
+  }
+
+  function toggleDirection() {
+    update.mutate(
+      { id: s._id, data: { direction: inbound ? 'outbound' : 'inbound' } },
+      { onSuccess: () => toast.success(inbound ? 'Moved to shipments going to clients' : 'Moved to the Incoming board') }
     );
   }
 
@@ -109,13 +119,16 @@ export function ShipmentDetail() {
               {s.isArchived && (
                 <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">Archived</span>
               )}
+              {inbound && (
+                <span className="rounded-full bg-violet-50 px-2.5 py-1 text-xs font-medium text-violet-700 ring-1 ring-inset ring-violet-200">Incoming</span>
+              )}
             </div>
             <p className="mt-1.5 text-[14px] text-slate-600">
               {s.productDetails?.name || 'Unnamed product'}
               {qty ? <span className="text-slate-400"> · {qty} unit{qty === 1 ? '' : 's'}</span> : null}
               {customer.name && (
                 <>
-                  <span className="text-slate-400"> for </span>
+                  <span className="text-slate-400">{inbound ? ' from ' : ' for '}</span>
                   {customer.name}
                 </>
               )}
@@ -175,6 +188,9 @@ export function ShipmentDetail() {
               </MenuItem>
               <MenuItem onSelect={() => setStatusDialog(true)} icon={<CheckIcon />}>
                 Update status by hand
+              </MenuItem>
+              <MenuItem onSelect={toggleDirection} icon={<EditIcon />}>
+                {inbound ? 'This is going to a client' : 'This is coming to us (incoming)'}
               </MenuItem>
               <MenuItem onSelect={toggleArchive} icon={<ArchiveIcon />}>
                 {s.isArchived ? 'Move back to active' : 'Archive'}
@@ -238,8 +254,9 @@ export function ShipmentDetail() {
                 {daysLate(s)} day{daysLate(s) === 1 ? '' : 's'} past the promised delivery date
               </p>
               <p className="mt-0.5 text-[13px] text-amber-800/80">
-                Chase {s.carrierName || 'the courier'} for an update, and let {customer.name || 'the customer'} know before
-                they have to ask.
+                {inbound
+                  ? `Chase ${customer.name || 'the supplier'} or ${s.carrierName || 'the courier'} for an update.`
+                  : `Chase ${s.carrierName || 'the courier'} for an update, and let ${customer.name || 'the customer'} know before they have to ask.`}
               </p>
             </div>
           </div>
@@ -250,7 +267,7 @@ export function ShipmentDetail() {
                   href={`mailto:${customer.email}?subject=${encodeURIComponent(`Update on your delivery ${s.trackingNumber}`)}`}
                   className="inline-flex h-8 items-center rounded-lg bg-white px-3 text-[13px] font-medium text-amber-900 ring-1 ring-inset ring-amber-300 transition hover:bg-amber-100"
                 >
-                  Email customer
+                  Email {party}
                 </a>
               )}
               {customer.phone && (
@@ -269,8 +286,8 @@ export function ShipmentDetail() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div className="min-w-0 space-y-6 lg:col-span-2">
           {s.status === 'exception' && <ExceptionPanel shipment={s} />}
-          {s.status === 'delivered' && <CustomerFeedbackPanel shipment={s} />}
-          <DeliveryReceiptCard shipment={s} />
+          {s.status === 'delivered' && !inbound && <CustomerFeedbackPanel shipment={s} />}
+          {!inbound && <DeliveryReceiptCard shipment={s} />}
 
           <Card title="Tracking history" aside={`${s.checkpoints.length} scan${s.checkpoints.length === 1 ? '' : 's'}`}>
             <Timeline checkpoints={s.checkpoints} />
@@ -280,7 +297,7 @@ export function ShipmentDetail() {
         <div className="min-w-0 space-y-6">
           <DeliveryCard shipment={s} onEdit={() => setEditingDelivery(true)} />
 
-          <Card title="Customer" onEdit={() => setEditingDelivery(true)}>
+          <Card title={inbound ? 'Supplier' : 'Customer'} onEdit={() => setEditingDelivery(true)}>
             {customer.name || customer.email || customer.phone ? (
               <div className="space-y-3 text-[13px]">
                 {customer.name && <p className="text-[14px] font-semibold text-slate-900">{customer.name}</p>}
@@ -300,7 +317,7 @@ export function ShipmentDetail() {
                 )}
               </div>
             ) : (
-              <p className="text-[13px] text-slate-500">No customer details on this shipment.</p>
+              <p className="text-[13px] text-slate-500">No {party} details on this shipment.</p>
             )}
           </Card>
 

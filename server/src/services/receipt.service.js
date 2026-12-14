@@ -10,8 +10,9 @@ const { syncDeliveredAt } = require('../utils/deliveredAt');
 /**
  * Proof of delivery. The receiver - client, watchman, receptionist - opens the receipt
  * link (QR on the delivery slip, or a link the team shares) on their own phone, and
- * gives their name, who they are, a photo and a signature. Nothing here sends a
- * message or calls a paid service: the link is shared by hand.
+ * gives their name, who they are, a photo and a signature, and ticks what came: the
+ * parcel, the invoice, the delivery challan. The link goes to the client by email - in
+ * the automatic "Delivered" email, or sent by hand from the shipment page.
  */
 
 const MAX_PHOTOS = 3;
@@ -49,6 +50,9 @@ function parseReceipt(body = {}, files = {}, shipment) {
   const relation = RELATIONS.includes(body.relation) ? body.relation : null;
   if (!relation) throw new ApiError(400, 'Choose who received it (yourself, security, reception...)');
   const condition = CONDITIONS.includes(body.condition) ? body.condition : 'good';
+  const ticked = (v) => v === true || v === 'true' || v === 'on' || v === '1';
+  const checks = { parcel: ticked(body.parcelReceived), invoice: ticked(body.invoiceReceived), challan: ticked(body.challanReceived) };
+  if (!checks.parcel) throw new ApiError(400, 'Tick “Parcel received” to confirm the delivery');
 
   const sigFile = files.signature?.[0];
   const sigType = imageType(sigFile?.buffer);
@@ -77,6 +81,7 @@ function parseReceipt(body = {}, files = {}, shipment) {
     relationNote: text(body.relationNote, 80),
     phone: text(body.phone, 20).replace(/[^\d+ -]/g, ''),
     condition,
+    checks,
     remarks: text(body.remarks, 500),
     receivedAt,
     photos,
@@ -110,6 +115,8 @@ async function saveReceipt(shipment, fields, { via, user = null, ip = '', userAg
     relation: receipt.relation,
     condition: receipt.condition,
     via,
+    invoiceReceived: receipt.checks?.invoice === true,
+    challanReceived: receipt.checks?.challan === true,
   };
   if (shipment.status !== 'delivered') {
     shipment.checkpoints.push({
@@ -139,7 +146,7 @@ async function resetReceipt(shipment) {
     shipment.status = shipment.checkpoints.length ? shipment.checkpoints[shipment.checkpoints.length - 1].status : 'pending';
     syncDeliveredAt(shipment);
   }
-  shipment.receipt = { confirmedAt: null, receivedAt: null, receivedBy: '', relation: '', condition: '', via: '' };
+  shipment.receipt = { confirmedAt: null, receivedAt: null, receivedBy: '', relation: '', condition: '', via: '', invoiceReceived: null, challanReceived: null };
   shipment.receiptToken = undefined; // the old link stops working
   await shipment.save();
 }
@@ -153,6 +160,7 @@ function receiptView(r) {
     relationNote: r.relationNote,
     phone: r.phone,
     condition: r.condition,
+    checks: r.checks?.parcel == null ? null : { parcel: r.checks.parcel === true, invoice: r.checks.invoice === true, challan: r.checks.challan === true },
     remarks: r.remarks,
     receivedAt: r.receivedAt,
     confirmedAt: r.createdAt,

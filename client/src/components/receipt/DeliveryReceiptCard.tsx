@@ -8,7 +8,7 @@ import { apiClient } from '../../api/client';
 import type { Shipment } from '../../types/shipment';
 import { Modal } from '../Modal';
 import { Spinner } from '../ui/Loading';
-import { ReceiptForm, conditionLabel, relationLabel, type ReceiptSubmission } from './ReceiptForm';
+import { RECEIPT_CHECKS, ReceiptForm, conditionLabel, relationLabel, type ReceiptSubmission } from './ReceiptForm';
 
 interface ReceiptInfo {
   link: string;
@@ -18,6 +18,7 @@ interface ReceiptInfo {
     relationNote: string;
     phone: string;
     condition: 'good' | 'damaged' | 'partial';
+    checks: { parcel: boolean; invoice: boolean; challan: boolean } | null;
     remarks: string;
     receivedAt: string;
     confirmedAt: string;
@@ -31,16 +32,10 @@ interface ReceiptInfo {
 const errorMessage = (err: unknown, fallback: string) =>
   (err as { response?: { data?: { message?: string } } })?.response?.data?.message || fallback;
 
-/** wa.me to the customer's own number, from your own WhatsApp - free, nothing automated. */
-function whatsappToCustomer(phone: string | undefined, text: string) {
-  const digits = String(phone || '').replace(/\D/g, '').replace(/^0+/, '');
-  const to = digits.length === 10 ? `91${digits}` : digits;
-  return `https://wa.me/${to}?text=${encodeURIComponent(text)}`;
-}
-
 function toFormData(s: ReceiptSubmission) {
   const fd = new FormData();
-  for (const k of ['receivedBy', 'relation', 'relationNote', 'phone', 'condition', 'remarks', 'receivedAt'] as const) fd.append(k, String(s[k] ?? ''));
+  for (const k of ['receivedBy', 'relation', 'relationNote', 'phone', 'condition', 'remarks', 'receivedAt', 'parcelReceived', 'invoiceReceived', 'challanReceived'] as const)
+    fd.append(k, String(s[k] ?? ''));
   if (s.location) {
     fd.append('lat', String(s.location.lat));
     fd.append('lng', String(s.location.lng));
@@ -74,117 +69,89 @@ function ReceiptImage({ shipmentId, n, alt, className }: { shipmentId: string; n
   );
 }
 
-/**
- * One switch for every shipment: whether the automatic "Delivered" thank-you also
- * carries the receipt link. Same single message - never an extra one. Off by default.
- */
-function InDeliveredMessageSwitch({ shipmentId }: { shipmentId: string }) {
+export interface ReceiptSettings {
+  emailConfigured: boolean;
+}
+
+export const receiptSettingsQuery = {
+  queryKey: ['receipt-settings'],
+  queryFn: () => apiClient.get<ReceiptSettings>('/shipments/receipt-settings').then((r) => r.data),
+};
+
+/** Emails the receipt link to the client now; asks for an address when the shipment has none. */
+export function useEmailReceiptLink() {
   const queryClient = useQueryClient();
-  const [previewing, setPreviewing] = useState(false);
-  const { data } = useQuery({
-    queryKey: ['receipt-settings'],
-    queryFn: () => apiClient.get<{ inDeliveredMessage: boolean; whatsappPaused: boolean }>('/shipments/receipt-settings').then((r) => r.data),
-  });
-  const toggle = useMutation({
-    mutationFn: (on: boolean) => apiClient.patch('/shipments/receipt-settings', { inDeliveredMessage: on }).then((r) => r.data),
-    onSuccess: (d) => {
-      queryClient.setQueryData(['receipt-settings'], d);
-      toast.success(d.inDeliveredMessage ? 'Receipt link will ride in the Delivered message' : 'Receipt link removed from the Delivered message');
+  return useMutation({
+    mutationFn: ({ id, to }: { id: string; to?: string }) =>
+      apiClient.post<{ sent: boolean; to: string; sentAt: string }>(`/shipments/${id}/receipt/email`, to ? { to } : {}).then((r) => r.data),
+    onSuccess: (d, v) => {
+      toast.success(`Receipt link emailed to ${d.to}`);
+      queryClient.invalidateQueries({ queryKey: ['shipment', v.id] });
+      queryClient.invalidateQueries({ queryKey: ['shipments'] });
     },
-    onError: (err) => toast.error(errorMessage(err, 'Could not change the setting')),
+    onError: (err) => toast.error(errorMessage(err, 'Could not send the email')),
   });
-  if (!data) return null;
-  const on = data.inDeliveredMessage;
+}
+
+/** Sends to the client's email, or asks for one first (it's then saved on the shipment). */
+export function sendReceiptEmail(shipment: Shipment, mutate: ReturnType<typeof useEmailReceiptLink>['mutate']) {
+  const email = shipment.customerInfo?.email?.trim();
+  if (email) {
+    if (window.confirm(`Email the receipt link to ${email}?`)) mutate({ id: shipment._id });
+    return;
+  }
+  const typed = window.prompt('This shipment has no client email. Enter the email to send the receipt link to (it will be saved on the shipment):', '');
+  if (typed?.trim()) mutate({ id: shipment._id, to: typed.trim() });
+}
+
+/** Whether, and when, the client has been emailed the link - automatic on delivery, or by hand. */
+function EmailStatus({ shipment, settings, onPreview }: { shipment: Shipment; settings?: ReceiptSettings; onPreview: () => void }) {
+  const email = shipment.customerInfo?.email;
+  const sentOn = (d?: string | null) => (d ? format(new Date(d), 'd MMM yyyy, h:mm a') : '');
+  const lines: string[] = [];
+  if (shipment.receiptEmailSentAt) lines.push(`Last emailed to ${email || 'the client'} on ${sentOn(shipment.receiptEmailSentAt)}.`);
   return (
-    <div className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5">
-      <button
-        type="button"
-        role="switch"
-        aria-checked={on}
-        aria-label="Add the receipt link to the Delivered message"
-        disabled={toggle.isPending}
-        onClick={() => toggle.mutate(!on)}
-        className={clsx('relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition disabled:opacity-60', on ? 'bg-brand-600' : 'bg-slate-300')}
-      >
-        <span className={clsx('absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all', on ? 'left-[18px]' : 'left-0.5')} />
+    <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[12px] leading-relaxed">
+      <p className="font-medium text-slate-800">Emailed to the client automatically when it’s delivered</p>
+      <p className="text-slate-500">
+        {settings && !settings.emailConfigured
+          ? 'Email isn’t set up on the server yet (SMTP settings), so nothing is going out - ask whoever manages the server to add it.'
+          : !email
+            ? 'No client email on this shipment - add one (Edit) so the link goes out on delivery, or use “Send link by email”.'
+            : lines.length
+              ? lines.join(' ')
+              : `Goes to ${email} with the thank-you + feedback email as soon as the courier marks it delivered.`}
+      </p>
+      <button type="button" onClick={onPreview} className="mt-1 font-medium text-brand-700 hover:text-brand-900">
+        Preview the email →
       </button>
-      <div className="text-[12px] leading-relaxed">
-        <p className="font-medium text-slate-800">Add this link to the automatic “Delivered” message</p>
-        <p className="text-slate-500">
-          {on
-            ? 'On - the thank-you + feedback message also asks the client to confirm receipt. Still one message, no extra cost.'
-            : 'Off - clients get nothing new. Turn on to ask for the receipt in the same thank-you + feedback message.'}
-          {data.whatsappPaused && ' WhatsApp is paused, so nothing goes out on WhatsApp either way.'}
-        </p>
-        <button type="button" onClick={() => setPreviewing(true)} className="mt-1 font-medium text-brand-700 hover:text-brand-900">
-          Preview what the client gets →
-        </button>
-      </div>
-      {previewing && <DeliveredPreview shipmentId={shipmentId} onClose={() => setPreviewing(false)} />}
     </div>
   );
 }
 
-/** WhatsApp's *bold* and bare links, on escaped text. */
-function whatsappHtml(text: string) {
-  const esc = text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  return esc
-    .replace(/\*([^*\n]+)\*/g, '<strong>$1</strong>')
-    .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noreferrer" style="color:#027eb5;word-break:break-all">$1</a>');
-}
-
-/** The "Delivered" WhatsApp and email exactly as the server would build them. Sends nothing. */
+/** The "Delivered" email exactly as the server would build it. Sends nothing. */
 function DeliveredPreview({ shipmentId, onClose }: { shipmentId: string; onClose: () => void }) {
-  const [tab, setTab] = useState<'whatsapp' | 'email'>('whatsapp');
   const { data, isLoading, isError } = useQuery({
     queryKey: ['delivered-preview', shipmentId],
     queryFn: () =>
       apiClient
-        .get<{ receiptUrl: string; feedbackUrl: string; whatsapp: string; email: { subject: string; html: string } }>(
-          `/shipments/${shipmentId}/receipt/delivered-preview`
-        )
+        .get<{ receiptUrl: string; feedbackUrl: string; email: { subject: string; html: string } }>(`/shipments/${shipmentId}/receipt/delivered-preview`)
         .then((r) => r.data),
   });
   return (
-    <Modal size="lg" title="What the client gets on delivery" description="Preview only - nothing is sent." onClose={onClose}>
+    <Modal size="lg" title="The email the client gets on delivery" description="Preview only - nothing is sent." onClose={onClose}>
       {isLoading ? (
         <Spinner />
       ) : isError || !data ? (
         <p className="text-[13px] text-red-700">Could not build the preview.</p>
       ) : (
         <div className="space-y-4 text-[13px]">
-          <div className="flex gap-1 rounded-lg bg-slate-100 p-1">
-            {(['whatsapp', 'email'] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setTab(t)}
-                className={clsx('flex-1 rounded-md px-3 py-1.5 font-medium transition', tab === t ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500')}
-              >
-                {t === 'whatsapp' ? 'WhatsApp' : 'Email'}
-              </button>
-            ))}
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <p className="mb-3 text-[12px] text-slate-500">
+              Subject: <span className="font-medium text-slate-800">{data.email.subject}</span>
+            </p>
+            <div className="rounded-lg bg-white p-2" dangerouslySetInnerHTML={{ __html: data.email.html }} />
           </div>
-
-          {tab === 'whatsapp' ? (
-            <div className="rounded-xl bg-[#efeae2] p-4">
-              <div
-                className="max-w-[420px] whitespace-pre-wrap rounded-lg rounded-tl-none bg-white px-3 py-2 text-[14px] leading-snug text-[#111b21] shadow-sm"
-                dangerouslySetInnerHTML={{ __html: whatsappHtml(data.whatsapp) }}
-              />
-              <p className="mt-2 text-[11px] text-slate-500">
-                Until Meta approves the new template, WhatsApp sends your current approved thank-you instead (without the receipt line).
-              </p>
-            </div>
-          ) : (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <p className="mb-3 text-[12px] text-slate-500">
-                Subject: <span className="font-medium text-slate-800">{data.email.subject}</span>
-              </p>
-              <div className="rounded-lg bg-white p-2" dangerouslySetInnerHTML={{ __html: data.email.html }} />
-            </div>
-          )}
-
           <p className="text-[12px] text-slate-500">
             Want to see the pages the links open?{' '}
             <a href={data.receiptUrl} target="_blank" rel="noreferrer" className="font-medium text-brand-700 hover:text-brand-900">
@@ -204,7 +171,7 @@ function DeliveredPreview({ shipmentId, onClose }: { shipmentId: string; onClose
 /**
  * Proof of delivery on the shipment page: who received it, their photo and signature -
  * or, until then, the ways to get it: the delivery slip with its QR (in the box), the
- * link to send from your own WhatsApp, or recording it here from what the client sent.
+ * link by email (automatic on delivery, or sent now), or recording it here.
  */
 export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
   const queryClient = useQueryClient();
@@ -213,6 +180,9 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
     queryFn: () => apiClient.get<ReceiptInfo>(`/shipments/${shipment._id}/receipt`).then((r) => r.data),
   });
   const [recording, setRecording] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const { data: settings } = useQuery(receiptSettingsQuery);
+  const emailLink = useEmailReceiptLink();
 
   const refresh = () => {
     queryClient.invalidateQueries({ queryKey: ['receipt', shipment._id] });
@@ -230,9 +200,6 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
   });
 
   const r = data?.receipt;
-  const message = data
-    ? `Hello${shipment.customerInfo?.name ? ` ${shipment.customerInfo.name}` : ''}, please confirm you received your ThinkHealth shipment (AWB ${shipment.trackingNumber}). Whoever receives the parcel - you, security or reception - can open this link, add a photo and sign: ${data.link}`
-    : '';
 
   return (
     <section className="rounded-xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
@@ -266,6 +233,7 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
                 {conditionLabel(r.condition)}
                 {r.remarks && <span className="font-normal text-slate-700"> - {r.remarks}</span>}
               </p>
+              <ReceiptChecks checks={r.checks} />
             </div>
 
             <div className="flex flex-wrap items-end gap-3">
@@ -313,15 +281,16 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
               <Link to={`/shipments/${shipment._id}/slip`} target="_blank" className="btn-primary inline-flex h-8 items-center px-3 py-0 text-[13px]">
                 Print QR sticker
               </Link>
-              <a
-                href={whatsappToCustomer(shipment.customerInfo?.phone, message)}
-                target="_blank"
-                rel="noreferrer"
-                className="btn-secondary inline-flex h-8 items-center px-3 py-0 text-[13px]"
-                title="Opens your own WhatsApp with the message ready - nothing is sent automatically"
+              <button
+                type="button"
+                className="btn-secondary inline-flex h-8 items-center gap-1.5 px-3 py-0 text-[13px]"
+                disabled={emailLink.isPending || settings?.emailConfigured === false}
+                title={settings?.emailConfigured === false ? 'Email isn’t set up on the server yet' : `Email the receipt link to ${shipment.customerInfo?.email || 'the client'} now`}
+                onClick={() => sendReceiptEmail(shipment, emailLink.mutate)}
               >
-                Send link on WhatsApp
-              </a>
+                {emailLink.isPending && <Spinner className="h-3.5 w-3.5" />}
+                {emailLink.isPending ? 'Sending…' : 'Send link by email'}
+              </button>
               <button
                 type="button"
                 className="btn-secondary h-8 px-3 py-0 text-[13px]"
@@ -342,7 +311,8 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
               Client busy or offline? There’s no deadline - they can do it later, or send you a photo and signature any way they like and you record it
               here.
             </p>
-            <InDeliveredMessageSwitch shipmentId={shipment._id} />
+            <EmailStatus shipment={shipment} settings={settings} onPreview={() => setPreviewing(true)} />
+            {previewing && <DeliveredPreview shipmentId={shipment._id} onClose={() => setPreviewing(false)} />}
           </div>
         )}
       </div>
@@ -366,5 +336,21 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
         </Modal>
       )}
     </section>
+  );
+}
+
+/** The receiver's ticks: parcel, invoice, delivery challan - a missing paper stands out. */
+export function ReceiptChecks({ checks }: { checks?: { parcel: boolean; invoice: boolean; challan: boolean } | null }) {
+  if (!checks) return null;
+  const value = { parcelReceived: checks.parcel, invoiceReceived: checks.invoice, challanReceived: checks.challan };
+  return (
+    <ul className="mt-2 space-y-1">
+      {RECEIPT_CHECKS.map((c) => (
+        <li key={c.key} className={clsx('flex items-center gap-1.5 text-[13px]', value[c.key] ? 'text-emerald-700' : 'font-medium text-amber-700')}>
+          <span aria-hidden>{value[c.key] ? '✓' : '✗'}</span>
+          {value[c.key] ? c.label : `${c.label.replace(' received', '')} - not received`}
+        </li>
+      ))}
+    </ul>
   );
 }

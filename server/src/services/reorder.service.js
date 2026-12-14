@@ -53,7 +53,7 @@ async function ordersFromInvoices() {
 }
 
 async function ordersFromShipments(userId) {
-  const shipments = await Shipment.find({ createdBy: userId }).select('customerInfo.name productDetails shippingDate createdAt').lean();
+  const shipments = await Shipment.find({ createdBy: userId, direction: { $ne: 'inbound' } }).select('customerInfo.name productDetails shippingDate createdAt').lean();
   return shipments
     .filter((s) => s.customerInfo?.name && s.productDetails?.name)
     .map((s) => ({

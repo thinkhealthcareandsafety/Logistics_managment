@@ -66,7 +66,7 @@ function buildShipmentsMessage(shipments, { scope = '', includeLinks = true, at 
 /** Today's message for a user: everything not delivered, plus what was delivered today. */
 async function dailyMessage(userId, settings, at = new Date()) {
   const today = istYmd(at);
-  const all = await Shipment.find({ createdBy: userId, isArchived: false })
+  const all = await Shipment.find({ createdBy: userId, isArchived: false, direction: { $ne: 'inbound' } })
     .select('trackingNumber carrierName status customerInfo.name productDetails.name currentLocation deliveryAddress.city deliveredAt checkpoints')
     .lean();
   const list = all.filter((s) => s.status !== 'delivered' || (s.deliveredAt && istYmd(s.deliveredAt) === today));
