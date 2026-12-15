@@ -182,15 +182,27 @@ function isSendingHours(now = new Date()) {
   return ist.getUTCDay() !== 0 && hour >= 10 && hour < 20;
 }
 
-/** Which receipt email this shipment is due, if any: first | reminder | final | null. */
-function receiptStageDue(shipment, now = Date.now()) {
+/**
+ * The next receipt email in the sequence, whether or not it's due yet:
+ * first -> reminder -> final -> null (all three sent).
+ */
+function nextReceiptStage(shipment) {
+  if (!shipment.receiptEmailSentAt) return 'first';
+  if (!shipment.receiptReminderSentAt) return 'reminder';
+  if (!shipment.receiptFinalReminderSentAt) return 'final';
+  return null;
+}
+
+/**
+ * Which receipt email is due for this shipment by the schedule, if any:
+ * first | reminder | final | null. Used by the automatic sweep and, while that's
+ * off, to suggest who staff should email today.
+ */
+function receiptStageSuggested(shipment, now = Date.now()) {
+  if (shipment.receipt?.confirmedAt || shipment.status !== 'delivered' || isInbound(shipment)) return null;
   const delivered = new Date(deliveredAt(shipment)).getTime();
   if (now - delivered > RECEIPT_WINDOW) return null;
-  if (!shipment.receiptEmailSentAt) {
-    // Still waiting for the delivery email itself? retryPendingDeliveryNotices sends
-    // "please confirm" as part of it - don't send two.
-    return shipment.deliveryNoticeSentAt ? 'first' : null;
-  }
+  if (!shipment.receiptEmailSentAt) return 'first';
   if (!shipment.receiptReminderSentAt) {
     return now - new Date(shipment.receiptEmailSentAt).getTime() >= RECEIPT_REMINDER_AFTER ? 'reminder' : null;
   }
@@ -201,7 +213,57 @@ function receiptStageDue(shipment, now = Date.now()) {
   return null; // all three sent - staff follow up by phone
 }
 
+/** The automatic sweep's version: as suggested, but "first" only once the delivery email has gone. */
+function receiptStageDue(shipment, now = Date.now()) {
+  // Still waiting for the delivery email itself? retryPendingDeliveryNotices sends
+  // "please confirm" as part of it - don't send two.
+  if (!shipment.receiptEmailSentAt && !shipment.deliveryNoticeSentAt) return null;
+  return receiptStageSuggested(shipment, now);
+}
+
 const STAGE_STAMPS = { first: 'receiptEmailSentAt', reminder: 'receiptReminderSentAt', final: 'receiptFinalReminderSentAt' };
+
+/**
+ * Sends one receipt email (first / reminder / final - final CCs sales) and stamps it on
+ * the shipment. Returns false if the email didn't go.
+ */
+async function sendReceiptStage(shipment, stage, to = shipment.customerInfo?.email) {
+  const { receiptLink } = require('./receipt.service');
+  const ok = await sendReceiptRequestEmail({ to, shipment, receiptUrl: await receiptLink(shipment), stage });
+  if (!ok) return false;
+  shipment[STAGE_STAMPS[stage]] = new Date();
+  await shipment.save();
+  return true;
+}
+
+/**
+ * "Send all suggested" from the Delivery confirmation page: every one of this user's
+ * unconfirmed deliveries whose next email is due today, sent now (staff clicked it, so
+ * no sending-hours wait). Returns what went and what didn't.
+ */
+async function sendSuggestedReceiptRequests(userId) {
+  const candidates = await Shipment.find({
+    createdBy: userId,
+    status: 'delivered',
+    direction: { $ne: 'inbound' },
+    'receipt.confirmedAt': null,
+    'customerInfo.email': { $nin: [null, ''] },
+    receiptFinalReminderSentAt: null,
+  });
+  const result = { first: 0, reminder: 0, final: 0, failed: [] };
+  for (const shipment of candidates) {
+    const stage = receiptStageSuggested(shipment);
+    if (!stage) continue;
+    try {
+      if (await sendReceiptStage(shipment, stage)) result[stage] += 1;
+      else result.failed.push(shipment.trackingNumber);
+    } catch (err) {
+      logger.error(`Receipt ${stage} email for ${shipment.trackingNumber} failed: ${err.message}`);
+      result.failed.push(shipment.trackingNumber);
+    }
+  }
+  return result;
+}
 
 /**
  * The receipt schedule (only with RECEIPT_AUTO_SEND=true), run on every refresh cycle:
@@ -213,7 +275,6 @@ const STAGE_STAMPS = { first: 'receiptEmailSentAt', reminder: 'receiptReminderSe
  */
 async function sendPendingReceiptRequests() {
   if (!env.receiptAutoSend || !isEmailConfigured()) return { first: 0, reminder: 0, final: 0 };
-  const { receiptLink } = require('./receipt.service');
   const counts = { first: 0, reminder: 0, final: 0 };
   if (!isSendingHours()) return counts;
 
@@ -230,10 +291,7 @@ async function sendPendingReceiptRequests() {
     const stage = receiptStageDue(shipment);
     if (!stage) continue;
     try {
-      const ok = await sendReceiptRequestEmail({ to: shipment.customerInfo.email, shipment, receiptUrl: await receiptLink(shipment), stage });
-      if (!ok) continue;
-      shipment[STAGE_STAMPS[stage]] = new Date();
-      await shipment.save();
+      if (!(await sendReceiptStage(shipment, stage))) continue;
       counts[stage] += 1;
     } catch (err) {
       logger.error(`Receipt ${stage} email for ${shipment.trackingNumber} failed: ${err.message}`);
@@ -280,6 +338,10 @@ module.exports = {
   sendPendingReceiptRequests,
   notifyReceiptConfirmed,
   receiptStageDue,
+  receiptStageSuggested,
+  nextReceiptStage,
+  sendReceiptStage,
+  sendSuggestedReceiptRequests,
   isSendingHours,
   notifyCustomerBooked,
   notifyCustomerStage,

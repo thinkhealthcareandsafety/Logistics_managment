@@ -154,11 +154,14 @@ const getDeliveredPreview = asyncHandler(async (req, res) => {
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
- * Emails the receipt link to the client now. `to` (optional) is an address typed in when
- * the shipment has none - it's saved on the shipment for next time.
+ * Emails the client the next receipt email now: the link, then the reminder, then the
+ * final reminder (CC sales). `stage` (optional) picks one, e.g. "first" to send the
+ * link again. `to` (optional) is an address typed in when the shipment has none - it's
+ * saved on the shipment for next time.
  */
 const emailReceiptLink = asyncHandler(async (req, res) => {
-  const { sendReceiptRequestEmail, isEmailConfigured } = require('../services/email.service');
+  const { isEmailConfigured } = require('../services/email.service');
+  const { nextReceiptStage, sendReceiptStage } = require('../services/customerNotification.service');
   const shipment = await ownShipment(req);
   if (shipment.receipt?.confirmedAt) throw new ApiError(409, 'This delivery is already confirmed');
   if (!isEmailConfigured()) throw new ApiError(503, 'Email isn’t set up on the server yet (SMTP settings), so nothing can be sent');
@@ -166,12 +169,21 @@ const emailReceiptLink = asyncHandler(async (req, res) => {
   const to = typed || shipment.customerInfo?.email || '';
   if (!to) throw new ApiError(422, 'This shipment has no client email - enter one to send the link');
   if (!EMAIL_RE.test(to)) throw new ApiError(400, 'That email address doesn’t look right');
-  const sent = await sendReceiptRequestEmail({ to, shipment, receiptUrl: await receiptLink(shipment) });
-  if (!sent) throw new ApiError(502, 'The email could not be sent - try again in a minute');
+  const asked = typeof req.body?.stage === 'string' ? req.body.stage : '';
+  if (asked && !['first', 'reminder', 'final'].includes(asked)) throw new ApiError(400, 'stage must be first, reminder or final');
+  const stage = asked || nextReceiptStage(shipment) || 'first';
   if (typed && !shipment.customerInfo?.email) shipment.set('customerInfo.email', typed);
-  shipment.receiptEmailSentAt = new Date();
-  await shipment.save();
-  res.json({ sent: true, to, sentAt: shipment.receiptEmailSentAt });
+  const sent = await sendReceiptStage(shipment, stage, to);
+  if (!sent) throw new ApiError(502, 'The email could not be sent - try again in a minute');
+  res.json({ sent: true, to, stage, sentAt: new Date() });
+});
+
+/** "Send all suggested": every unconfirmed delivery whose next email is due today. */
+const sendSuggestedReceipts = asyncHandler(async (req, res) => {
+  const { isEmailConfigured } = require('../services/email.service');
+  if (!isEmailConfigured()) throw new ApiError(503, 'Email isn’t set up on the server yet (SMTP settings), so nothing can be sent');
+  const { sendSuggestedReceiptRequests } = require('../services/customerNotification.service');
+  res.json(await sendSuggestedReceiptRequests(req.userId));
 });
 
 /**
@@ -210,4 +222,5 @@ module.exports = {
   updateReceiptSettings,
   getDeliveredPreview,
   emailReceiptLink,
+  sendSuggestedReceipts,
 };

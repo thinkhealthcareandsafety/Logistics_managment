@@ -11,6 +11,7 @@ const {
   updateReceiptSettings,
   getDeliveredPreview,
   emailReceiptLink,
+  sendSuggestedReceipts,
 } = require('../controllers/receipt.controller');
 
 // Invoices come from Zoho Books (free, but Zoho caps calls a day): plenty for people,
@@ -81,6 +82,7 @@ router.get(
 );
 router.get('/receipt-settings', getReceiptSettings);
 router.patch('/receipt-settings', updateReceiptSettings);
+router.post('/receipts/send-suggested', costlyLimiter, sendSuggestedReceipts);
 router.get('/:id/receipt', getReceipt);
 router.get('/:id/receipt/image', getReceiptImage);
 router.get('/:id/receipt/delivered-preview', getDeliveredPreview);

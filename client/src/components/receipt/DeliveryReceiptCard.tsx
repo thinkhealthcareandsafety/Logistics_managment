@@ -8,6 +8,7 @@ import { apiClient } from '../../api/client';
 import type { Shipment } from '../../types/shipment';
 import { Modal } from '../Modal';
 import { Spinner } from '../ui/Loading';
+import { deliveredOn } from '../../utils/logistics';
 import { RECEIPT_CHECKS, ReceiptForm, conditionLabel, relationLabel, type ReceiptSubmission } from './ReceiptForm';
 
 interface ReceiptInfo {
@@ -87,14 +88,58 @@ export const receiptSettingsQuery = {
   queryFn: () => apiClient.get<ReceiptSettings>('/shipments/receipt-settings').then((r) => r.data),
 };
 
-/** Emails the receipt link to the client now; asks for an address when the shipment has none. */
+// ─────────────── Receipt emails: link -> reminder -> final reminder ───────────────
+// Same schedule as the server (customerNotification.service.js). While automatic
+// sending is off, it decides which deliveries are *suggested* for a click today.
+
+export type ReceiptStage = 'first' | 'reminder' | 'final';
+const DAY = 24 * 60 * 60 * 1000;
+const REMINDER_AFTER = 2 * DAY;
+const FINAL_AFTER = 5 * DAY;
+const WINDOW = 10 * DAY;
+
+export const STAGE_BUTTON: Record<ReceiptStage, string> = {
+  first: 'Send link',
+  reminder: 'Send reminder',
+  final: 'Send final reminder',
+};
+const STAGE_NAME: Record<ReceiptStage, string> = {
+  first: 'the receipt link',
+  reminder: 'a reminder',
+  final: 'the final reminder (sales in CC)',
+};
+
+/** The next email in the sequence, due or not; null once all three have gone. */
+export function nextReceiptStage(s: Shipment): ReceiptStage | null {
+  if (!s.receiptEmailSentAt) return 'first';
+  if (!s.receiptReminderSentAt) return 'reminder';
+  if (!s.receiptFinalReminderSentAt) return 'final';
+  return null;
+}
+
+/** Which email is due today by the schedule, if any - the "suggested to send" list. */
+export function suggestedReceiptStage(s: Shipment, now = Date.now()): ReceiptStage | null {
+  if (s.receipt?.confirmedAt || s.status !== 'delivered' || s.direction === 'inbound') return null;
+  const on = deliveredOn(s)?.getTime();
+  if (!on || now - on > WINDOW) return null;
+  if (!s.receiptEmailSentAt) return 'first';
+  if (!s.receiptReminderSentAt) return now - new Date(s.receiptEmailSentAt).getTime() >= REMINDER_AFTER ? 'reminder' : null;
+  if (!s.receiptFinalReminderSentAt) {
+    return now - on >= FINAL_AFTER && now - new Date(s.receiptReminderSentAt).getTime() >= DAY ? 'final' : null;
+  }
+  return null;
+}
+
+/** Emails the client the next receipt email now; asks for an address when the shipment has none. */
 export function useEmailReceiptLink() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, to }: { id: string; to?: string }) =>
-      apiClient.post<{ sent: boolean; to: string; sentAt: string }>(`/shipments/${id}/receipt/email`, to ? { to } : {}).then((r) => r.data),
+    mutationFn: ({ id, to, stage }: { id: string; to?: string; stage?: ReceiptStage }) =>
+      apiClient
+        .post<{ sent: boolean; to: string; stage: ReceiptStage; sentAt: string }>(`/shipments/${id}/receipt/email`, { ...(to ? { to } : {}), ...(stage ? { stage } : {}) })
+        .then((r) => r.data),
     onSuccess: (d, v) => {
-      toast.success(`Receipt link emailed to ${d.to}`);
+      toast.success(`Sent ${STAGE_NAME[d.stage] || 'the email'} to ${d.to}`);
       queryClient.invalidateQueries({ queryKey: ['shipment', v.id] });
       queryClient.invalidateQueries({ queryKey: ['shipments'] });
     },
@@ -102,15 +147,41 @@ export function useEmailReceiptLink() {
   });
 }
 
-/** Sends to the client's email, or asks for one first (it's then saved on the shipment). */
+/** "Send all suggested" - every delivery whose next email is due today, in one go. */
+export function useSendSuggestedReceipts() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () =>
+      apiClient
+        .post<{ first: number; reminder: number; final: number; failed: string[] }>('/shipments/receipts/send-suggested')
+        .then((r) => r.data),
+    onSuccess: (d) => {
+      const sent = d.first + d.reminder + d.final;
+      const parts = [d.first && `${d.first} link${d.first > 1 ? 's' : ''}`, d.reminder && `${d.reminder} reminder${d.reminder > 1 ? 's' : ''}`, d.final && `${d.final} final`].filter(Boolean);
+      if (sent) toast.success(`Sent ${sent} email${sent > 1 ? 's' : ''}: ${parts.join(', ')}`);
+      else if (!d.failed.length) toast('Nothing due to send right now');
+      if (d.failed.length) toast.error(`Could not send to ${d.failed.length}: ${d.failed.slice(0, 5).join(', ')}${d.failed.length > 5 ? '…' : ''}`);
+      queryClient.invalidateQueries({ queryKey: ['shipments'] });
+      queryClient.invalidateQueries({ queryKey: ['shipment'] });
+    },
+    onError: (err) => toast.error(errorMessage(err, 'Could not send the emails')),
+  });
+}
+
+/**
+ * Sends the next email to the client's address after a confirm, or asks for an address
+ * first (it's then saved on the shipment). After all three, it offers the link again.
+ */
 export function sendReceiptEmail(shipment: Shipment, mutate: ReturnType<typeof useEmailReceiptLink>['mutate']) {
+  const stage = nextReceiptStage(shipment) ?? 'first';
   const email = shipment.customerInfo?.email?.trim();
   if (email) {
-    if (window.confirm(`Email the receipt link to ${email}?`)) mutate({ id: shipment._id });
+    const what = nextReceiptStage(shipment) ? STAGE_NAME[stage] : 'the receipt link again (all 3 emails have already gone)';
+    if (window.confirm(`Email ${what} to ${email}?`)) mutate({ id: shipment._id, stage });
     return;
   }
   const typed = window.prompt('This shipment has no client email. Enter the email to send the receipt link to (it will be saved on the shipment):', '');
-  if (typed?.trim()) mutate({ id: shipment._id, to: typed.trim() });
+  if (typed?.trim()) mutate({ id: shipment._id, to: typed.trim(), stage });
 }
 
 /** Whether, and when, the client has been emailed the link - automatic on delivery, or by hand. */
@@ -128,11 +199,11 @@ function EmailStatus({ shipment, settings, onPreview }: { shipment: Shipment; se
       </p>
       <p className="text-slate-500">
         {settings?.autoSend === false
-          ? `Automatic sending is switched off for now - use “Send link by email” to send it.${lines.length ? ' ' + lines.join(' ') : ''}`
+          ? `Automatic sending is switched off for now - use the Send button to email it.${lines.length ? ' ' + lines.join(' ') : ''}`
           : settings && !settings.emailConfigured
           ? 'Email isn’t set up on the server yet (SMTP settings), so nothing is going out - ask whoever manages the server to add it.'
           : !email
-            ? 'No client email on this shipment - add one (Edit) so the link goes out on delivery, or use “Send link by email”.'
+            ? 'No client email on this shipment - add one (Edit) so the link goes out on delivery, or use the Send button.'
             : lines.length
               ? lines.join(' ')
               : `Goes to ${email} with the thank-you + feedback email as soon as the courier marks it delivered.`}
@@ -351,7 +422,7 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
                 onClick={() => sendReceiptEmail(shipment, emailLink.mutate)}
               >
                 {emailLink.isPending && <Spinner className="h-3.5 w-3.5" />}
-                {emailLink.isPending ? 'Sending…' : 'Send link by email'}
+                {emailLink.isPending ? 'Sending…' : (() => { const st = nextReceiptStage(shipment); return st ? STAGE_BUTTON[st] : 'Send link again'; })()}
               </button>
               <button
                 type="button"

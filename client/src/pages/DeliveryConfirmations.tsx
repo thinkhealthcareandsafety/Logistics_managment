@@ -8,10 +8,20 @@ import type { Shipment } from '../types/shipment';
 import { Pagination } from '../components/ui/Pagination';
 import { Skeleton, Spinner } from '../components/ui/Loading';
 import { relationLabel } from '../components/receipt/ReceiptForm';
-import { receiptSettingsQuery, sendReceiptEmail, useEmailReceiptLink } from '../components/receipt/DeliveryReceiptCard';
+import {
+  STAGE_BUTTON,
+  nextReceiptStage,
+  receiptSettingsQuery,
+  sendReceiptEmail,
+  suggestedReceiptStage,
+  useEmailReceiptLink,
+  useSendSuggestedReceipts,
+  type ReceiptStage,
+} from '../components/receipt/DeliveryReceiptCard';
 
-type Tab = 'pending' | 'confirmed' | 'missing' | 'noemail';
+type Tab = 'suggested' | 'pending' | 'confirmed' | 'missing' | 'noemail';
 const TABS: { value: Tab; label: string }[] = [
+  { value: 'suggested', label: 'Suggested to send today' },
   { value: 'pending', label: 'Not confirmed' },
   { value: 'confirmed', label: 'Confirmed' },
   { value: 'missing', label: 'Invoice / challan missing' },
@@ -29,6 +39,9 @@ const confirmed = (s: Shipment) => Boolean(s.receipt?.confirmedAt);
 /** Confirmed, but the receiver left the invoice or the challan unticked. */
 const papersMissing = (s: Shipment) => confirmed(s) && (s.receipt?.invoiceReceived === false || s.receipt?.challanReceived === false);
 const hasEmail = (s: Shipment) => Boolean(s.customerInfo?.email?.trim());
+/** Due an email today by the schedule and has an address to send it to. */
+const suggested = (s: Shipment) => hasEmail(s) && suggestedReceiptStage(s) !== null;
+const DUE_LABEL: Record<ReceiptStage, string> = { first: 'Link not sent yet', reminder: 'Reminder due (2 days, no reply)', final: 'Final reminder due (day 5) · CC sales' };
 
 /**
  * How many clients have confirmed their delivery on the receipt link (name, photo,
@@ -40,6 +53,7 @@ export function DeliveryConfirmations() {
   const { data: archived, isLoading: l2 } = useShipments({ archived: true });
   const { data: settings } = useQuery(receiptSettingsQuery);
   const emailLink = useEmailReceiptLink();
+  const sendAll = useSendSuggestedReceipts();
 
   // Deliveries to clients - purchases coming in to us don't get a receipt link.
   const delivered = useMemo(
@@ -74,16 +88,20 @@ export function DeliveryConfirmations() {
       pending: inMonth.length - done,
       missing: inMonth.filter(papersMissing).length,
       noemail: inMonth.filter((s) => !confirmed(s) && !hasEmail(s)).length,
+      suggested: inMonth.filter(suggested).length,
       emailed: inMonth.filter((s) => !confirmed(s) && s.receiptEmailSentAt).length,
     };
   }, [inMonth]);
+  // The bulk button sends across all months, like the server does.
+  const allSuggested = useMemo(() => delivered.filter(suggested).length, [delivered]);
   const pct = counts.total ? Math.round((counts.confirmed / counts.total) * 100) : 0;
 
-  const [tab, setTab] = useState<Tab>('pending');
+  const [tab, setTab] = useState<Tab>('suggested');
   const [search, setSearch] = useState('');
   const list = useMemo(() => {
     let out =
-      tab === 'pending' ? inMonth.filter((s) => !confirmed(s))
+      tab === 'suggested' ? inMonth.filter(suggested)
+      : tab === 'pending' ? inMonth.filter((s) => !confirmed(s))
       : tab === 'confirmed' ? inMonth.filter(confirmed)
       : tab === 'missing' ? inMonth.filter(papersMissing)
       : inMonth.filter((s) => !confirmed(s) && !hasEmail(s));
@@ -135,6 +153,31 @@ export function DeliveryConfirmations() {
             The receipt link goes to clients by email when a shipment is delivered, but no email can go out until the server’s SMTP settings are added
             (SMTP_HOST, SMTP_USER, SMTP_PASS, SMTP_FROM).
           </p>
+        </div>
+      )}
+
+      {settings?.autoSend === false && (
+        <div className="flex flex-col gap-3 rounded-xl bg-brand-50 px-4 py-3 ring-1 ring-inset ring-brand-200 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0 text-[13px]">
+            <p className="font-semibold text-slate-900">
+              {loading ? 'Checking who to email…' : allSuggested ? `${allSuggested} client${allSuggested > 1 ? 's' : ''} to email today` : 'No emails due today'}
+            </p>
+            <p className="mt-0.5 text-slate-600">
+              Automatic emails are off for now, so nothing goes out by itself. Suggested: the link on delivery, a reminder after 2 days, a final reminder on
+              day 5 (sales in CC) - then a phone call.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 px-3 py-0 text-[13px]"
+            disabled={!allSuggested || sendAll.isPending || settings.emailConfigured === false}
+            onClick={() => {
+              if (window.confirm(`Send today’s suggested emails to ${allSuggested} client${allSuggested > 1 ? 's' : ''}?`)) sendAll.mutate();
+            }}
+          >
+            {sendAll.isPending && <Spinner className="h-3.5 w-3.5" />}
+            {sendAll.isPending ? 'Sending…' : `Send all suggested (${allSuggested})`}
+          </button>
         </div>
       )}
 
@@ -210,7 +253,7 @@ export function DeliveryConfirmations() {
           </div>
         ) : list.length === 0 ? (
           <p className="px-4 py-12 text-center text-[13px] text-slate-400">
-            {tab === 'pending' && counts.total ? 'Every delivery here is confirmed.' : 'Nothing here.'}
+            {tab === 'suggested' ? 'Nobody is due an email today.' : tab === 'pending' && counts.total ? 'Every delivery here is confirmed.' : 'Nothing here.'}
           </p>
         ) : (
           <ul className="divide-y divide-slate-100">
@@ -239,6 +282,8 @@ function Row({ s, canEmail, sending, onEmail }: { s: Shipment; canEmail: boolean
   const on = deliveredOn(s);
   const r = s.receipt;
   const done = confirmed(s);
+  const next = nextReceiptStage(s);
+  const due = hasEmail(s) ? suggestedReceiptStage(s) : null;
   return (
     <li className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:gap-4">
       <Link to={`/shipments/${s._id}`} className="min-w-0 flex-1 rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-600">
@@ -265,22 +310,31 @@ function Row({ s, canEmail, sending, onEmail }: { s: Shipment; canEmail: boolean
         </div>
       ) : (
         <div className="flex min-w-0 items-center justify-between gap-3 text-[12px] sm:w-[22rem]">
-          <span className={clsx('truncate', hasEmail(s) ? 'text-slate-500' : 'font-medium text-amber-700')}>
+          <span className={clsx('truncate', !hasEmail(s) ? 'font-medium text-amber-700' : due ? 'font-medium text-brand-800' : 'text-slate-500')}>
             {!hasEmail(s)
               ? 'No client email'
-              : s.receiptEmailSentAt
-                ? `Emailed ${shortDate(s.receiptEmailSentAt)} · waiting`
-                : `Not emailed yet · ${s.customerInfo.email}`}
+              : due
+                ? `Suggested: ${DUE_LABEL[due]}`
+                : !next
+                  ? 'All 3 emails sent · call the client'
+                  : s.receiptReminderSentAt
+                    ? `Reminder sent ${shortDate(s.receiptReminderSentAt)} · waiting`
+                    : s.receiptEmailSentAt
+                      ? `Emailed ${shortDate(s.receiptEmailSentAt)} · waiting`
+                      : `Not emailed yet · ${s.customerInfo.email}`}
           </span>
           <button
             type="button"
             onClick={onEmail}
             disabled={!canEmail || sending}
-            title={canEmail ? 'Email the receipt link to the client now' : 'Email isn’t set up on the server yet'}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-slate-200 bg-white px-2 font-medium text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            title={canEmail ? 'Email the client now' : 'Email isn’t set up on the server yet'}
+            className={clsx(
+              'inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 font-medium transition disabled:cursor-not-allowed disabled:opacity-50',
+              due ? 'border-brand-600 bg-brand-600 text-white hover:bg-brand-700' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+            )}
           >
             {sending && <Spinner className="h-3 w-3" />}
-            {s.receiptEmailSentAt ? 'Remind' : 'Email link'}
+            {next ? STAGE_BUTTON[next] : 'Send link again'}
           </button>
         </div>
       )}
