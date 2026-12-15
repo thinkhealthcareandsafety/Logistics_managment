@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import clsx from 'clsx';
-import { compressImage } from '../../utils/image';
+import { PAPER_PHOTO, PARCEL_PHOTO, compressImage } from '../../utils/image';
 import { SignaturePad, type SignaturePadHandle } from './SignaturePad';
 import { Spinner } from '../ui/Loading';
 
@@ -339,7 +339,7 @@ export function ReceiptForm({
     setError('');
     try {
       // Papers are read later - keep them sharper than a parcel photo.
-      apply(toPhoto(await compressImage(file, readable ? 1600 : 1280, readable ? 0.8 : 0.7)));
+      apply(toPhoto(await compressImage(file, readable ? PAPER_PHOTO : PARCEL_PHOTO)));
     } catch (err) {
       setError((err as Error).message);
     }
@@ -350,7 +350,7 @@ export function ReceiptForm({
     setError('');
     try {
       const room = MAX_PHOTOS - photos.length;
-      const added = await Promise.all([...files].slice(0, room).map((f) => compressImage(f)));
+      const added = await Promise.all([...files].slice(0, room).map((f) => compressImage(f, PARCEL_PHOTO)));
       setPhotos((p) => [...p, ...added.map(toPhoto)]);
     } catch (err) {
       setError((err as Error).message);
