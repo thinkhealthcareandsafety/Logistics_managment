@@ -143,7 +143,8 @@ const getDeliveredPreview = asyncHandler(async (req, res) => {
   res.json({
     receiptUrl,
     feedbackUrl,
-    email: buildDeliveryFeedbackEmail({ shipment, trackingUrl, feedbackUrl, receiptUrl }),
+    // Only shows the link when it would really be in the email (RECEIPT_AUTO_SEND).
+    email: buildDeliveryFeedbackEmail({ shipment, trackingUrl, feedbackUrl, receiptUrl: require('../config/env').receiptAutoSend ? receiptUrl : null }),
   });
 });
 
@@ -177,7 +178,13 @@ const emailReceiptLink = asyncHandler(async (req, res) => {
 async function receiptSettingsView() {
   const settings = await StockSettings.get();
   const { isEmailConfigured } = require('../services/email.service');
-  return { inDeliveredMessage: true, emailConfigured: isEmailConfigured(), whatsappPaused: settings.whatsappPaused !== false };
+  const env = require('../config/env');
+  return {
+    inDeliveredMessage: env.receiptAutoSend,
+    autoSend: env.receiptAutoSend,
+    emailConfigured: isEmailConfigured(),
+    whatsappPaused: settings.whatsappPaused !== false,
+  };
 }
 
 const getReceiptSettings = asyncHandler(async (req, res) => res.json(await receiptSettingsView()));

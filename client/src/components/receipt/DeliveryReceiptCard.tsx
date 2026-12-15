@@ -78,6 +78,8 @@ function ReceiptImage({ shipmentId, n, alt, className }: { shipmentId: string; n
 
 export interface ReceiptSettings {
   emailConfigured: boolean;
+  /** RECEIPT_AUTO_SEND on the server: the link goes out by itself on delivery. */
+  autoSend?: boolean;
 }
 
 export const receiptSettingsQuery = {
@@ -119,9 +121,13 @@ function EmailStatus({ shipment, settings, onPreview }: { shipment: Shipment; se
   if (shipment.receiptEmailSentAt) lines.push(`Last emailed to ${email || 'the client'} on ${sentOn(shipment.receiptEmailSentAt)}.`);
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[12px] leading-relaxed">
-      <p className="font-medium text-slate-800">Emailed to the client automatically when it’s delivered</p>
+      <p className="font-medium text-slate-800">
+        {settings?.autoSend === false ? 'Not sent automatically right now' : 'Emailed to the client automatically when it’s delivered'}
+      </p>
       <p className="text-slate-500">
-        {settings && !settings.emailConfigured
+        {settings?.autoSend === false
+          ? `Automatic sending is switched off for now - use “Send link by email” to send it.${lines.length ? ' ' + lines.join(' ') : ''}`
+          : settings && !settings.emailConfigured
           ? 'Email isn’t set up on the server yet (SMTP settings), so nothing is going out - ask whoever manages the server to add it.'
           : !email
             ? 'No client email on this shipment - add one (Edit) so the link goes out on delivery, or use “Send link by email”.'

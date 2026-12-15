@@ -28,7 +28,7 @@ function customerLinks(shipment) {
  * confirmed the receipt. Email only: receipts are never asked for on WhatsApp.
  */
 async function deliveredReceiptUrl(shipment) {
-  if (shipment.receipt?.confirmedAt) return null;
+  if (!env.receiptAutoSend || shipment.receipt?.confirmedAt) return null;
   return require('./receipt.service').receiptLink(shipment);
 }
 
@@ -169,7 +169,7 @@ const RECEIPT_REMINDER_HOURS = 48;
  * which carries the link itself - so a client is never sent two in a row.
  */
 async function sendPendingReceiptRequests() {
-  if (!isEmailConfigured()) return { requested: 0, reminded: 0 };
+  if (!env.receiptAutoSend || !isEmailConfigured()) return { requested: 0, reminded: 0 };
   const { sendReceiptRequestEmail } = require('./email.service');
   const { receiptLink } = require('./receipt.service');
   const since = new Date(Date.now() - RETRY_WINDOW_DAYS * 24 * 60 * 60 * 1000);

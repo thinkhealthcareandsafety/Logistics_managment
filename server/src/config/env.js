@@ -55,6 +55,10 @@ const env = {
   // Anantya.ai WhatsApp (preferred). Each message kind uses the first approved template
   // from a known list (see whatsapp.service.js); a *_TEMPLATE var picks one instead -
   // "name" or "name|field,field,..." (fields: awb, status, link, name, feedbackUrl, date, summary).
+  // Delivery receipt link sent by itself: in the "Delivered" email, as a follow-up when
+  // that email couldn't carry it, and one reminder. Off unless RECEIPT_AUTO_SEND=true -
+  // until then the link only goes out when someone presses "Send link by email".
+  receiptAutoSend: process.env.RECEIPT_AUTO_SEND === 'true',
   anantya: {
     apiKey: process.env.ANANTYA_API_KEY || '',
     // Customer WhatsApp at each stage: booked, picked up, out for delivery (the delivery thank-you is separate). Off with "false".
