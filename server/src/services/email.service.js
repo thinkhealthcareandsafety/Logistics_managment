@@ -12,6 +12,11 @@ function getTransporter() {
       port: env.smtp.port,
       secure: env.smtp.secure,
       auth: env.smtp.user ? { user: env.smtp.user, pass: env.smtp.pass } : undefined,
+      // Fail fast instead of nodemailer's 2-minute default: a blocked or slow mail
+      // server shouldn't keep a "Send" button spinning.
+      connectionTimeout: 15_000,
+      greetingTimeout: 10_000,
+      socketTimeout: 30_000,
     });
   }
   return transporter;

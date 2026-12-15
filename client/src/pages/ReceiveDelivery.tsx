@@ -196,13 +196,15 @@ export function ReceiveDelivery() {
   const [done, setDone] = useState<Confirmed | null>(null);
   const [sending, setSending] = useState(false);
   const [laterError, setLaterError] = useState('');
+  /** Why the last try didn't go through - shown small, so a report can say what happened. */
+  const [failReason, setFailReason] = useState('');
 
   /** Sends a saved receipt. Resolves true when it reached the server (or was already confirmed). */
   const send = useCallback(
     async (s: Queued) => {
       try {
         const res = await apiClient.post<{ confirmed: Confirmed }>(`/public/receipts/${token}`, await toFormData(s), {
-          timeout: 60_000,
+          timeout: 90_000,
         });
         store(queueKey(token), null);
         store(draftKey(token), null);
@@ -223,11 +225,27 @@ export function ReceiveDelivery() {
           setQueued(null);
           throw new Error((err as { response?: { data?: { message?: string } } }).response?.data?.message || 'Could not submit');
         }
+        const e = err as { code?: string; message?: string };
+        setFailReason(
+          !navigator.onLine ? 'no internet' : status ? `server error ${status}` : e.code === 'ECONNABORTED' ? 'the server took too long to answer' : e.message || 'network error'
+        );
         return false; // no connection / server busy - keep it and try again
       }
     },
     [token]
   );
+
+  async function retryNow() {
+    if (!queued || sending) return;
+    setSending(true);
+    try {
+      await send(queued);
+    } catch (err) {
+      setLaterError((err as Error).message);
+    } finally {
+      setSending(false);
+    }
+  }
 
   // Keep trying a saved receipt: when the phone comes back online, and every 30 s.
   useEffect(() => {
@@ -308,13 +326,22 @@ export function ReceiveDelivery() {
           <section className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-center">
             <h1 className="text-[17px] font-semibold text-amber-900">Saved on this phone</h1>
             <p className="mt-2 text-[14px] leading-relaxed text-amber-900">
-              There’s no internet right now. Your confirmation is saved and will be sent by itself as soon as the connection is back - keep this page
-              open, or open the same link again later.
+              {navigator.onLine
+                ? 'We couldn’t reach our server just now. Your confirmation is saved and we’ll keep trying every 30 seconds - keep this page open, or open the same link again later.'
+                : 'There’s no internet right now. Your confirmation is saved and will be sent by itself as soon as the connection is back - keep this page open, or open the same link again later.'}
             </p>
             <p className="mt-3 inline-flex items-center gap-2 text-[12px] font-medium text-amber-700">
               <span className="h-2 w-2 animate-pulse rounded-full bg-amber-500" aria-hidden />
-              {sending ? 'Sending…' : 'Waiting for internet…'}
+              {sending ? 'Sending…' : navigator.onLine ? 'Trying again shortly…' : 'Waiting for internet…'}
             </p>
+            {navigator.onLine && (
+              <div>
+                <button type="button" onClick={retryNow} disabled={sending} className="btn-primary mt-4 h-9 px-4 py-0 text-[13px]">
+                  {sending ? 'Sending…' : 'Try now'}
+                </button>
+              </div>
+            )}
+            {failReason && <p className="mt-3 text-[11px] text-amber-700/80">Last try: {failReason}</p>}
           </section>
         ) : !data ? (
           <section className="rounded-2xl border border-slate-200 bg-white p-6 text-center">
