@@ -38,6 +38,14 @@ const deliveryReceiptSchema = new mongoose.Schema(
     /** When the parcel was taken in - the receiver's own time, which may be before they had internet. */
     receivedAt: { type: Date, required: true },
     photos: { type: [imageSchema], default: [] },
+    /** Photos of the papers that came with the parcel - when the receiver said they got them. */
+    invoicePhoto: { type: imageSchema, default: undefined },
+    challanPhoto: { type: imageSchema, default: undefined },
+    /** The invoice / challan numbers shown to the receiver when they confirmed. */
+    documents: {
+      invoiceNumber: { type: String, default: '' },
+      challanNumber: { type: String, default: '' },
+    },
     signature: { type: imageSchema, required: true },
     /** Where the phone was, if the receiver allowed it. */
     location: {

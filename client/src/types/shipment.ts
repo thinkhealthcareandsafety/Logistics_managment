@@ -54,6 +54,8 @@ export interface CarrierRoute {
 
 export interface ShipmentBooking {
   invoiceNumber: string;
+  /** Delivery challan sent with the goods - shown to the receiver on the delivery receipt. */
+  challanNumber?: string;
   shipmentValue: number | null;
   boxes: number | null;
   dimensions: string;

@@ -23,6 +23,11 @@ interface ReceiptInfo {
     receivedAt: string;
     confirmedAt: string;
     photoCount: number;
+    hasInvoicePhoto?: boolean;
+    hasChallanPhoto?: boolean;
+    documents?: { invoiceNumber: string; challanNumber: string };
+    ip?: string;
+    userAgent?: string;
     location: { lat: number; lng: number; accuracy: number | null } | null;
     via: 'link' | 'staff';
     recordedByName: string;
@@ -34,8 +39,10 @@ const errorMessage = (err: unknown, fallback: string) =>
 
 function toFormData(s: ReceiptSubmission) {
   const fd = new FormData();
-  for (const k of ['receivedBy', 'relation', 'relationNote', 'phone', 'condition', 'remarks', 'receivedAt', 'parcelReceived', 'invoiceReceived', 'challanReceived'] as const)
+  for (const k of ['receivedBy', 'relation', 'relationNote', 'phone', 'receivedAt', 'parcelReceived', 'invoiceReceived', 'challanReceived'] as const)
     fd.append(k, String(s[k] ?? ''));
+  if (s.invoicePhoto) fd.append('invoicePhoto', s.invoicePhoto, 'invoice.jpg');
+  if (s.challanPhoto) fd.append('challanPhoto', s.challanPhoto, 'challan.jpg');
   if (s.location) {
     fd.append('lat', String(s.location.lat));
     fd.append('lng', String(s.location.lng));
@@ -229,12 +236,32 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
                 Received {format(new Date(r.receivedAt), 'd MMM yyyy, h:mm a')}
                 {r.phone && <> · {r.phone}</>}
               </p>
-              <p className={clsx('mt-1 font-medium', r.condition === 'good' ? 'text-emerald-700' : 'text-red-700')}>
-                {conditionLabel(r.condition)}
-                {r.remarks && <span className="font-normal text-slate-700"> - {r.remarks}</span>}
-              </p>
-              <ReceiptChecks checks={r.checks} />
+              {/* Older receipts still asked about the box's condition - show it only when something was wrong. */}
+              {r.condition && r.condition !== 'good' && (
+                <p className="mt-1 font-medium text-red-700">
+                  {conditionLabel(r.condition)}
+                  {r.remarks && <span className="font-normal text-slate-700"> - {r.remarks}</span>}
+                </p>
+              )}
+              <ReceiptChecks checks={r.checks} documents={r.documents} />
             </div>
+
+            {(r.hasInvoicePhoto || r.hasChallanPhoto) && (
+              <div className="flex flex-wrap gap-3">
+                {r.hasInvoicePhoto && (
+                  <div>
+                    <p className="mb-1 text-[12px] text-slate-500">Invoice{r.documents?.invoiceNumber ? ` ${r.documents.invoiceNumber}` : ''}</p>
+                    <ReceiptImage shipmentId={shipment._id} n="invoice" alt="Invoice received" className="h-32 w-28 rounded-lg border border-slate-200 bg-white object-cover" />
+                  </div>
+                )}
+                {r.hasChallanPhoto && (
+                  <div>
+                    <p className="mb-1 text-[12px] text-slate-500">Delivery challan{r.documents?.challanNumber ? ` ${r.documents.challanNumber}` : ''}</p>
+                    <ReceiptImage shipmentId={shipment._id} n="challan" alt="Delivery challan received" className="h-32 w-28 rounded-lg border border-slate-200 bg-white object-cover" />
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-end gap-3">
               {Array.from({ length: r.photoCount }, (_, i) => (
@@ -263,6 +290,33 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
                 </>
               )}
             </p>
+            {(r.ip || r.userAgent) && (
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 rounded-lg bg-slate-50 px-3 py-2 text-[12px]">
+                {r.ip && (
+                  <>
+                    <dt className="text-slate-500">IP address</dt>
+                    <dd className="font-mono text-slate-800">{r.ip}</dd>
+                  </>
+                )}
+                {r.location && (
+                  <>
+                    <dt className="text-slate-500">Location</dt>
+                    <dd className="font-mono text-slate-800">
+                      {r.location.lat.toFixed(5)}, {r.location.lng.toFixed(5)}
+                      {r.location.accuracy != null && ` (±${r.location.accuracy} m)`}
+                    </dd>
+                  </>
+                )}
+                {r.userAgent && (
+                  <>
+                    <dt className="text-slate-500">Device</dt>
+                    <dd className="truncate text-slate-700" title={r.userAgent}>
+                      {r.userAgent}
+                    </dd>
+                  </>
+                )}
+              </dl>
+            )}
             <button
               type="button"
               onClick={() => window.confirm('Remove this receipt? The old link stops working and a new one is made.') && reset.mutate()}
@@ -320,7 +374,8 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
       {recording && (
         <Modal title="Record delivery receipt" description="From the photo and signature the client sent you." onClose={() => setRecording(false)}>
           <ReceiptForm
-            bilingual={false}
+            mode="staff"
+            documents={{ invoiceNumber: shipment.zohoInvoice?.number || shipment.booking?.invoiceNumber, challanNumber: shipment.booking?.challanNumber }}
             submitLabel="Save receipt"
             onSubmit={async (s) => {
               try {
@@ -339,16 +394,24 @@ export function DeliveryReceiptCard({ shipment }: { shipment: Shipment }) {
   );
 }
 
-/** The receiver's ticks: parcel, invoice, delivery challan - a missing paper stands out. */
-export function ReceiptChecks({ checks }: { checks?: { parcel: boolean; invoice: boolean; challan: boolean } | null }) {
+/** The receiver's answers: parcel, invoice, delivery challan - a missing paper stands out. */
+export function ReceiptChecks({
+  checks,
+  documents,
+}: {
+  checks?: { parcel: boolean; invoice: boolean; challan: boolean } | null;
+  documents?: { invoiceNumber: string; challanNumber: string };
+}) {
   if (!checks) return null;
   const value = { parcelReceived: checks.parcel, invoiceReceived: checks.invoice, challanReceived: checks.challan };
+  const number = { parcelReceived: '', invoiceReceived: documents?.invoiceNumber || '', challanReceived: documents?.challanNumber || '' };
   return (
     <ul className="mt-2 space-y-1">
       {RECEIPT_CHECKS.map((c) => (
         <li key={c.key} className={clsx('flex items-center gap-1.5 text-[13px]', value[c.key] ? 'text-emerald-700' : 'font-medium text-amber-700')}>
           <span aria-hidden>{value[c.key] ? '✓' : '✗'}</span>
           {value[c.key] ? c.label : `${c.label.replace(' received', '')} - not received`}
+          {number[c.key] && <span className="font-mono text-[12px] font-normal text-slate-500">({number[c.key]})</span>}
         </li>
       ))}
     </ul>

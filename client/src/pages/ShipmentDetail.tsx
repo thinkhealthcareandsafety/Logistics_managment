@@ -576,6 +576,7 @@ function DeliveryCard({ shipment: s, onEdit }: { shipment: Shipment; onEdit: () 
           {(
             [
               ['Invoice no.', s.booking.invoiceNumber],
+              ['Delivery challan no.', s.booking.challanNumber],
               ['Shipment value', s.booking.shipmentValue != null ? formatINR(s.booking.shipmentValue) : ''],
               ['Boxes', s.booking.boxes != null ? String(s.booking.boxes) : ''],
               ['Size', s.booking.dimensions],

@@ -153,7 +153,66 @@ async function retryPendingDeliveryNotices() {
   return { attempted, sent };
 }
 
+/** A reminder goes once, this long after the link first went out, if nobody has confirmed. */
+const RECEIPT_REMINDER_HOURS = 48;
+
+/**
+ * Makes sure every delivered shipment's client is asked to confirm receipt - our proof
+ * that the invoice and delivery challan reached them. Runs on every refresh cycle:
+ *
+ *  1. Delivered, the "Delivered" thank-you already went out, but the receipt link
+ *     wasn't in it (WhatsApp got through and the email didn't, or the email was added
+ *     to the shipment later) - email the link on its own.
+ *  2. The link went out two days ago and nobody has confirmed - one reminder.
+ *
+ * Shipments still waiting for the thank-you are left to retryPendingDeliveryNotices,
+ * which carries the link itself - so a client is never sent two in a row.
+ */
+async function sendPendingReceiptRequests() {
+  if (!isEmailConfigured()) return { requested: 0, reminded: 0 };
+  const { sendReceiptRequestEmail } = require('./email.service');
+  const { receiptLink } = require('./receipt.service');
+  const since = new Date(Date.now() - RETRY_WINDOW_DAYS * 24 * 60 * 60 * 1000);
+  const remindBefore = new Date(Date.now() - RECEIPT_REMINDER_HOURS * 60 * 60 * 1000);
+
+  const candidates = await Shipment.find({
+    status: 'delivered',
+    isArchived: false,
+    direction: { $ne: 'inbound' },
+    'receipt.confirmedAt': null,
+    'customerInfo.email': { $nin: [null, ''] },
+    $or: [
+      { deliveryNoticeSentAt: { $ne: null }, receiptEmailSentAt: null },
+      { receiptEmailSentAt: { $ne: null, $lte: remindBefore }, receiptReminderSentAt: null },
+    ],
+  });
+
+  let requested = 0;
+  let reminded = 0;
+  for (const shipment of candidates) {
+    if (new Date(deliveredAt(shipment)) < since) continue;
+    const reminder = Boolean(shipment.receiptEmailSentAt);
+    try {
+      const ok = await sendReceiptRequestEmail({ to: shipment.customerInfo.email, shipment, receiptUrl: await receiptLink(shipment), reminder });
+      if (!ok) continue;
+      if (reminder) {
+        shipment.receiptReminderSentAt = new Date();
+        reminded += 1;
+      } else {
+        shipment.receiptEmailSentAt = new Date();
+        requested += 1;
+      }
+      await shipment.save();
+    } catch (err) {
+      logger.error(`Receipt request for ${shipment.trackingNumber} failed: ${err.message}`);
+    }
+  }
+  if (requested || reminded) logger.info(`Delivery receipt links: ${requested} sent, ${reminded} reminders`);
+  return { requested, reminded };
+}
+
 module.exports = {
+  sendPendingReceiptRequests,
   notifyCustomerBooked,
   notifyCustomerStage,
   notifyCustomerDelivered,

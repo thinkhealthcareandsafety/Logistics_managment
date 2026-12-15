@@ -5,38 +5,35 @@ import { SignaturePad, type SignaturePadHandle } from './SignaturePad';
 import { Spinner } from '../ui/Loading';
 
 export type Relation = 'self' | 'security' | 'reception' | 'colleague' | 'family' | 'other';
-export type Condition = 'good' | 'damaged' | 'partial';
 
-/** Labels in English with Hindi beneath - the person at the gate may read either. */
-export const RELATIONS: { value: Relation; label: string; hi: string }[] = [
-  { value: 'self', label: 'The client (myself)', hi: 'खुद (ग्राहक)' },
-  { value: 'security', label: 'Security / watchman', hi: 'सिक्योरिटी / वॉचमैन' },
-  { value: 'reception', label: 'Reception / front desk', hi: 'रिसेप्शन' },
-  { value: 'colleague', label: 'Colleague / staff', hi: 'सहकर्मी / स्टाफ' },
-  { value: 'family', label: 'Family member', hi: 'परिवार का सदस्य' },
-  { value: 'other', label: 'Someone else', hi: 'अन्य' },
+export const RELATIONS: { value: Relation; label: string; hint: string }[] = [
+  { value: 'self', label: 'The client (myself)', hint: 'I placed the order' },
+  { value: 'security', label: 'Security / watchman', hint: 'At the gate' },
+  { value: 'reception', label: 'Reception / front desk', hint: 'Front office' },
+  { value: 'colleague', label: 'Colleague / staff', hint: 'Someone on the team' },
+  { value: 'family', label: 'Family member', hint: 'At home' },
+  { value: 'other', label: 'Someone else', hint: 'Driver, store keeper…' },
 ];
 
-export const CONDITIONS: { value: Condition; label: string; hi: string }[] = [
-  { value: 'good', label: 'Received in good condition', hi: 'ठीक हालत में मिला' },
-  { value: 'damaged', label: 'Box damaged', hi: 'बॉक्स खराब / टूटा हुआ' },
-  { value: 'partial', label: 'Some items missing', hi: 'कुछ सामान कम है' },
-];
+/** Receipts from before the condition question was dropped still show what was chosen. */
+const CONDITION_LABELS: Record<string, string> = {
+  good: 'Received in good condition',
+  damaged: 'Box damaged',
+  partial: 'Some items missing',
+};
 
 export const relationLabel = (r: string) => RELATIONS.find((x) => x.value === r)?.label || r;
-export const conditionLabel = (c: string) => CONDITIONS.find((x) => x.value === c)?.label || c;
+export const conditionLabel = (c: string) => CONDITION_LABELS[c] || c;
 
 export interface ReceiptDraft {
   receivedBy: string;
   relation: Relation | '';
   relationNote: string;
   phone: string;
-  condition: Condition;
-  remarks: string;
-  /** Ticked by the receiver: the parcel itself, and the papers that should come with it. */
   parcelReceived: boolean;
-  invoiceReceived: boolean;
-  challanReceived: boolean;
+  /** null until the receiver answers - "No" is an answer, not a blank. */
+  invoiceReceived: boolean | null;
+  challanReceived: boolean | null;
 }
 
 export interface ReceiptSubmission extends ReceiptDraft {
@@ -44,6 +41,8 @@ export interface ReceiptSubmission extends ReceiptDraft {
   receivedAt: string;
   photos: Blob[];
   signature: Blob;
+  invoicePhoto?: Blob;
+  challanPhoto?: Blob;
   location?: { lat: number; lng: number; accuracy: number };
 }
 
@@ -52,58 +51,245 @@ export const EMPTY_DRAFT: ReceiptDraft = {
   relation: '',
   relationNote: '',
   phone: '',
-  condition: 'good',
-  remarks: '',
   parcelReceived: false,
-  invoiceReceived: false,
-  challanReceived: false,
+  invoiceReceived: null,
+  challanReceived: null,
 };
 
-/** The ticks on the form - what arrived. Only the parcel is required. */
-export const RECEIPT_CHECKS: { key: 'parcelReceived' | 'invoiceReceived' | 'challanReceived'; label: string; hi: string; required?: boolean }[] = [
-  { key: 'parcelReceived', label: 'Parcel received', hi: 'पार्सल मिल गया', required: true },
-  { key: 'invoiceReceived', label: 'Invoice received with the parcel', hi: 'पार्सल के साथ इनवॉइस (बिल) मिला' },
-  { key: 'challanReceived', label: 'Delivery challan received with the parcel', hi: 'पार्सल के साथ डिलीवरी चालान मिला' },
+/** The three things the receiver confirms - shown the same way on the staff side. */
+export const RECEIPT_CHECKS: { key: 'parcelReceived' | 'invoiceReceived' | 'challanReceived'; label: string }[] = [
+  { key: 'parcelReceived', label: 'Parcel received' },
+  { key: 'invoiceReceived', label: 'Invoice received' },
+  { key: 'challanReceived', label: 'Delivery challan received' },
 ];
-const MAX_PHOTOS = 3;
 
-function Label({ children, hi, htmlFor, bilingual }: { children: ReactNode; hi: string; htmlFor?: string; bilingual: boolean }) {
+const MAX_PHOTOS = 3;
+type Photo = { blob: Blob; url: string };
+type Geo = NonNullable<ReceiptSubmission['location']>;
+type GeoState = { status: 'idle' | 'locating' | 'denied' | 'unavailable' } | { status: 'done'; value: Geo };
+
+const digits = (s: string) => s.replace(/\D/g, '');
+
+// ─────────────────────────── Small pieces ───────────────────────────
+
+function CameraIcon({ className = 'h-6 w-6' }: { className?: string }) {
   return (
-    <label htmlFor={htmlFor} className="mb-1 block text-[13px] font-medium text-slate-800">
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+      <path d="M4 8h3l2-3h6l2 3h3v11H4z" strokeLinejoin="round" />
+      <circle cx="12" cy="13" r="3.5" />
+    </svg>
+  );
+}
+
+function Check({ className = 'h-3.5 w-3.5' }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.6" aria-hidden>
+      <path d="M4.5 10.5l3.5 3.5 7.5-8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/** A numbered step with a tick once it's complete. */
+function Step({ n, title, hint, done, children }: { n: number; title: string; hint?: string; done: boolean; children: ReactNode }) {
+  return (
+    <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-5">
+      <header className="mb-4 flex items-start gap-3">
+        <span
+          className={clsx(
+            'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold transition',
+            done ? 'bg-emerald-600 text-white' : 'bg-brand-50 text-brand-800 ring-1 ring-inset ring-brand-200'
+          )}
+          aria-hidden
+        >
+          {done ? <Check /> : n}
+        </span>
+        <div>
+          <h2 className="text-[15px] font-semibold leading-7 text-slate-900">{title}</h2>
+          {hint && <p className="text-[13px] leading-snug text-slate-500">{hint}</p>}
+        </div>
+      </header>
+      <div className="space-y-4">{children}</div>
+    </section>
+  );
+}
+
+function FieldLabel({ htmlFor, children, optional }: { htmlFor?: string; children: ReactNode; optional?: boolean }) {
+  return (
+    <label htmlFor={htmlFor} className="mb-1.5 block text-[13px] font-medium text-slate-800">
       {children}
-      {bilingual && <span className="ml-1.5 font-normal text-slate-500">· {hi}</span>}
+      {optional ? <span className="ml-1 font-normal text-slate-400">(optional)</span> : <span className="ml-0.5 text-red-600">*</span>}
     </label>
   );
 }
 
+/** One picture: a big camera target until taken, then the picture with Retake. */
+function PhotoSlot({
+  photo,
+  onPick,
+  onRemove,
+  label,
+  camera,
+  tall,
+}: {
+  photo: Photo | null;
+  onPick: (file: File) => void;
+  onRemove: () => void;
+  label: string;
+  camera: boolean;
+  tall?: boolean;
+}) {
+  if (photo)
+    return (
+      <div className="relative overflow-hidden rounded-xl border border-emerald-200 bg-emerald-50/40">
+        <img src={photo.url} alt={label} className={clsx('w-full object-contain', tall ? 'h-56' : 'h-40')} />
+        <div className="flex items-center justify-between gap-2 border-t border-emerald-200 bg-white px-3 py-2 text-[12px]">
+          <span className="inline-flex items-center gap-1 font-medium text-emerald-700">
+            <Check /> Photo added
+          </span>
+          <button type="button" onClick={onRemove} className="font-medium text-slate-600 hover:text-red-700">
+            Retake
+          </button>
+        </div>
+      </div>
+    );
+  return (
+    <label
+      className={clsx(
+        'flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed border-brand-200 bg-brand-50/40 px-4 text-center text-brand-800 transition hover:border-brand-400 hover:bg-brand-50',
+        tall ? 'h-40' : 'h-28'
+      )}
+    >
+      <CameraIcon className="h-7 w-7" />
+      <span className="text-[13px] font-semibold">{label}</span>
+      <span className="text-[12px] text-brand-700/80">Tap to open the camera</span>
+      <input
+        type="file"
+        accept="image/*"
+        capture={camera ? 'environment' : undefined}
+        className="sr-only"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) onPick(f);
+        }}
+      />
+    </label>
+  );
+}
+
+/** "Did the invoice come with the parcel?" - Yes / No, and on Yes a photo of it. */
+function DocumentQuestion({
+  title,
+  number,
+  value,
+  onAnswer,
+  photo,
+  onPhoto,
+  onRemovePhoto,
+  photoRequired,
+  camera,
+}: {
+  title: string;
+  number?: string;
+  value: boolean | null;
+  onAnswer: (v: boolean) => void;
+  photo: Photo | null;
+  onPhoto: (f: File) => void;
+  onRemovePhoto: () => void;
+  photoRequired: boolean;
+  camera: boolean;
+}) {
+  const lower = title.toLowerCase();
+  return (
+    <div className={clsx('rounded-xl border p-3.5 transition', value === null ? 'border-slate-200' : value ? 'border-emerald-200 bg-emerald-50/30' : 'border-amber-200 bg-amber-50/40')}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-[14px] font-semibold text-slate-900">
+          {title}
+          <span className="ml-0.5 text-red-600">*</span>
+        </p>
+        {number ? (
+          <span className="rounded-md bg-slate-900 px-2 py-0.5 font-mono text-[12px] font-medium tracking-wide text-white">No. {number}</span>
+        ) : (
+          <span className="text-[12px] text-slate-400">Number not on record</span>
+        )}
+      </div>
+      <p className="mt-1 text-[13px] text-slate-600">Did the {lower} come with the parcel?</p>
+      <div className="mt-2.5 grid grid-cols-2 gap-2" role="radiogroup" aria-label={`${title} received?`}>
+        {[
+          { v: true, label: 'Yes, received' },
+          { v: false, label: 'No, not received' },
+        ].map((o) => (
+          <button
+            key={String(o.v)}
+            type="button"
+            role="radio"
+            aria-checked={value === o.v}
+            onClick={() => onAnswer(o.v)}
+            className={clsx(
+              'h-10 rounded-lg border text-[13px] font-semibold transition',
+              value === o.v
+                ? o.v
+                  ? 'border-emerald-600 bg-emerald-600 text-white'
+                  : 'border-amber-500 bg-amber-500 text-white'
+                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+            )}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+      {value === true && (
+        <div className="mt-3">
+          <p className="mb-1.5 text-[12px] font-medium text-slate-700">
+            Photo of the {lower}
+            {photoRequired ? <span className="ml-0.5 text-red-600">*</span> : <span className="ml-1 font-normal text-slate-400">(optional)</span>}
+          </p>
+          <PhotoSlot photo={photo} onPick={onPhoto} onRemove={onRemovePhoto} label={`Take photo of the ${lower}`} camera={camera} />
+        </div>
+      )}
+      {value === false && <p className="mt-2.5 text-[12px] text-amber-800">No problem - we’ll send you a copy of the {lower}.</p>}
+    </div>
+  );
+}
+
+// ─────────────────────────── The form ───────────────────────────
+
 /**
- * Who received the parcel, their photo and signature. Used by the receiver on the
- * receipt link (bilingual, camera-first) and by staff recording a receipt the client
- * sent some other way. `onDraft` lets the page keep typed answers if it's closed.
+ * Proof of delivery: who received the parcel, whether the invoice and delivery challan
+ * came with it (with a photo of each), a photo, a signature and the phone's location.
+ *
+ * `receiver` is the public receipt link - every field required, camera-first.
+ * `staff` records a receipt the client sent some other way: no location (staff aren't
+ * at the door), and photos of the papers / mobile / details are optional.
  */
 export function ReceiptForm({
-  bilingual,
+  mode,
+  documents,
   initial = EMPTY_DRAFT,
   onDraft,
   onSubmit,
   submitLabel,
 }: {
-  bilingual: boolean;
+  mode: 'receiver' | 'staff';
+  documents?: { invoiceNumber?: string; challanNumber?: string };
   initial?: ReceiptDraft;
   onDraft?: (draft: ReceiptDraft) => void;
   onSubmit: (submission: ReceiptSubmission) => Promise<void>;
   submitLabel: string;
 }) {
-  // A draft saved on the phone before the ticks existed still gets them.
+  const strict = mode === 'receiver';
   const [draft, setDraft] = useState<ReceiptDraft>(() => ({ ...EMPTY_DRAFT, ...initial }));
-  const [photos, setPhotos] = useState<{ blob: Blob; url: string }[]>([]);
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [invoicePhoto, setInvoicePhoto] = useState<Photo | null>(null);
+  const [challanPhoto, setChallanPhoto] = useState<Photo | null>(null);
   const [signed, setSigned] = useState(false);
   // Staff only: a picture of the signature the client sent, instead of drawing it.
-  const [signatureFile, setSignatureFile] = useState<{ blob: Blob; url: string } | null>(null);
-  const [shareLocation, setShareLocation] = useState(false);
+  const [signatureFile, setSignatureFile] = useState<Photo | null>(null);
+  const [geo, setGeo] = useState<GeoState>({ status: 'idle' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const signature = useRef<SignaturePadHandle>(null);
+  const errorRef = useRef<HTMLParagraphElement>(null);
 
   const set = <K extends keyof ReceiptDraft>(key: K, value: ReceiptDraft[K]) =>
     setDraft((d) => {
@@ -112,7 +298,28 @@ export function ReceiptForm({
       return next;
     });
 
-  useEffect(() => () => photos.forEach((p) => URL.revokeObjectURL(p.url)), []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Free every preview picture when the form goes away.
+  const urls = useRef<string[]>([]);
+  useEffect(() => () => urls.current.forEach((u) => URL.revokeObjectURL(u)), []);
+  const toPhoto = (blob: Blob): Photo => {
+    const url = URL.createObjectURL(blob);
+    urls.current.push(url);
+    return { blob, url };
+  };
+
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [error]);
+
+  async function pick(file: File, apply: (p: Photo) => void, readable = false) {
+    setError('');
+    try {
+      // Papers are read later - keep them sharper than a parcel photo.
+      apply(toPhoto(await compressImage(file, readable ? 1600 : 1280, readable ? 0.8 : 0.7)));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
 
   async function addPhotos(files: FileList | null) {
     if (!files?.length) return;
@@ -120,32 +327,50 @@ export function ReceiptForm({
     try {
       const room = MAX_PHOTOS - photos.length;
       const added = await Promise.all([...files].slice(0, room).map((f) => compressImage(f)));
-      setPhotos((p) => [...p, ...added.map((blob) => ({ blob, url: URL.createObjectURL(blob) }))]);
+      setPhotos((p) => [...p, ...added.map(toPhoto)]);
     } catch (err) {
       setError((err as Error).message);
     }
   }
 
-  function location(): Promise<ReceiptSubmission['location']> {
-    if (!shareLocation || !navigator.geolocation) return Promise.resolve(undefined);
-    return new Promise((resolve) =>
-      navigator.geolocation.getCurrentPosition(
-        (p) => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: Math.round(p.coords.accuracy) }),
-        () => resolve(undefined),
-        { timeout: 8000, maximumAge: 300_000 }
-      )
+  function locate() {
+    if (!navigator.geolocation) return setGeo({ status: 'unavailable' });
+    setGeo({ status: 'locating' });
+    navigator.geolocation.getCurrentPosition(
+      (p) => setGeo({ status: 'done', value: { lat: p.coords.latitude, lng: p.coords.longitude, accuracy: Math.round(p.coords.accuracy) } }),
+      (err) => setGeo({ status: err.code === err.PERMISSION_DENIED ? 'denied' : 'unavailable' }),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 120_000 }
     );
   }
+
+  // What's complete - drives the step ticks and the progress bar.
+  const detailsDone =
+    draft.receivedBy.trim().length >= 2 &&
+    !!draft.relation &&
+    (!strict || draft.relation === 'self' || draft.relationNote.trim().length >= 2) &&
+    (!strict || digits(draft.phone).length >= 10);
+  const papersDone = draft.parcelReceived && draft.invoiceReceived !== null && draft.challanReceived !== null;
+  const photoDone = photos.length > 0;
+  const signDone = signed || !!signatureFile;
+  const locationDone = !strict || geo.status === 'done';
+  // Photos are optional for now, so they don't count towards "done".
+  const steps = [detailsDone, papersDone, signDone, ...(strict ? [locationDone] : [])];
+  const doneCount = steps.filter(Boolean).length;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setError('');
     if (draft.receivedBy.trim().length < 2) return setError('Enter the name of the person receiving the parcel');
     if (!draft.relation) return setError('Choose who is receiving it');
+    if (strict && draft.relation !== 'self' && draft.relationNote.trim().length < 2)
+      return setError(draft.relation === 'other' ? 'Say who is receiving it (e.g. driver, store keeper)' : 'Add a few words about who is receiving it (e.g. Gate 2, 3rd floor)');
+    if (strict && digits(draft.phone).length < 10) return setError('Enter a valid 10-digit mobile number');
     if (!draft.parcelReceived) return setError('Tick “Parcel received” to confirm the delivery');
-    if (!photos.length) return setError('Add at least one photo of the parcel or the person receiving it');
+    if (draft.invoiceReceived === null) return setError('Answer whether the invoice came with the parcel');
+    if (draft.challanReceived === null) return setError('Answer whether the delivery challan came with the parcel');
     const sig = signatureFile?.blob || (await signature.current?.toBlob());
     if (!sig) return setError('Please sign in the box');
+    if (strict && geo.status !== 'done') return setError('Share your location - it is part of the proof of delivery');
     setBusy(true);
     try {
       await onSubmit({
@@ -153,7 +378,9 @@ export function ReceiptForm({
         receivedAt: new Date().toISOString(),
         photos: photos.map((p) => p.blob),
         signature: sig,
-        location: await location(),
+        invoicePhoto: draft.invoiceReceived ? invoicePhoto?.blob : undefined,
+        challanPhoto: draft.challanReceived ? challanPhoto?.blob : undefined,
+        location: geo.status === 'done' ? geo.value : undefined,
       });
     } catch (err) {
       setError((err as Error).message || 'Could not submit - please try again');
@@ -162,86 +389,170 @@ export function ReceiptForm({
     }
   }
 
-  const input = 'input';
   return (
-    <form onSubmit={submit} className="space-y-5">
-      <div>
-        <Label htmlFor="rc-name" hi="पार्सल लेने वाले का नाम" bilingual={bilingual}>
-          Name of the person receiving
-        </Label>
-        <input id="rc-name" className={input} value={draft.receivedBy} onChange={(e) => set('receivedBy', e.target.value)} maxLength={80} autoComplete="name" />
-      </div>
-
-      <fieldset>
-        <legend className="mb-1.5 text-[13px] font-medium text-slate-800">
-          Who is receiving it?{bilingual && <span className="ml-1.5 font-normal text-slate-500">· आप कौन हैं?</span>}
-        </legend>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          {RELATIONS.map((r) => (
-            <label
-              key={r.value}
-              className={clsx(
-                'flex cursor-pointer items-start gap-2 rounded-lg border px-3 py-2 text-[13px] transition',
-                draft.relation === r.value ? 'border-brand-600 bg-brand-50/60' : 'border-slate-200 hover:border-slate-300'
-              )}
-            >
-              <input type="radio" name="relation" value={r.value} checked={draft.relation === r.value} onChange={() => set('relation', r.value)} className="mt-0.5 accent-brand-800" />
-              <span>
-                <span className="block font-medium text-slate-800">{r.label}</span>
-                {bilingual && <span className="block text-[12px] text-slate-500">{r.hi}</span>}
-              </span>
-            </label>
-          ))}
+    <form onSubmit={submit} className="space-y-4" noValidate>
+      {/* Progress */}
+      <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3">
+        <div className="flex items-center justify-between text-[12px] font-medium">
+          <span className="text-slate-700">
+            {doneCount === steps.length ? 'All done - ready to confirm' : `${doneCount} of ${steps.length} steps done`}
+          </span>
+          <span className="text-slate-400">Photos are optional</span>
         </div>
-        {draft.relation && draft.relation !== 'self' && (
-          <input
-            className={clsx(input, 'mt-2')}
-            placeholder={draft.relation === 'other' ? 'Who? e.g. driver, store keeper' : 'Optional - e.g. Gate 2, 3rd floor'}
-            aria-label="More about who received it"
-            value={draft.relationNote}
-            onChange={(e) => set('relationNote', e.target.value)}
-            maxLength={80}
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-100">
+          <div
+            className={clsx('h-full rounded-full transition-all duration-500', doneCount === steps.length ? 'bg-emerald-500' : 'bg-brand-600')}
+            style={{ width: `${(doneCount / steps.length) * 100}%` }}
           />
-        )}
-      </fieldset>
-
-      <div>
-        <Label htmlFor="rc-phone" hi="मोबाइल नंबर (वैकल्पिक)" bilingual={bilingual}>
-          Mobile number (optional)
-        </Label>
-        <input id="rc-phone" className={input} inputMode="tel" value={draft.phone} onChange={(e) => set('phone', e.target.value)} maxLength={20} autoComplete="tel" />
+        </div>
       </div>
 
-      <div>
-        <Label hi="पार्सल की फ़ोटो" bilingual={bilingual}>
-          Photo of the parcel or the person receiving it
-        </Label>
-        <div className="flex flex-wrap gap-2">
+      <Step n={1} title="Who is receiving the parcel?" hint="Anyone who takes it in can fill this - the client, security, reception or a colleague." done={detailsDone}>
+        <div>
+          <FieldLabel htmlFor="rc-name">Full name</FieldLabel>
+          <input
+            id="rc-name"
+            className="input h-11"
+            placeholder="e.g. Ramesh Kumar"
+            value={draft.receivedBy}
+            onChange={(e) => set('receivedBy', e.target.value)}
+            maxLength={80}
+            autoComplete="name"
+          />
+        </div>
+
+        <fieldset>
+          <legend className="mb-1.5 text-[13px] font-medium text-slate-800">
+            Your role<span className="ml-0.5 text-red-600">*</span>
+          </legend>
+          <div className="grid grid-cols-2 gap-2">
+            {RELATIONS.map((r) => {
+              const on = draft.relation === r.value;
+              return (
+                <label
+                  key={r.value}
+                  className={clsx(
+                    'relative flex cursor-pointer flex-col rounded-xl border px-3 py-2.5 transition',
+                    on ? 'border-brand-600 bg-brand-50 ring-1 ring-brand-600' : 'border-slate-200 hover:border-slate-300'
+                  )}
+                >
+                  <input type="radio" name="relation" value={r.value} checked={on} onChange={() => set('relation', r.value)} className="sr-only" />
+                  <span className="pr-5 text-[13px] font-semibold text-slate-800">{r.label}</span>
+                  <span className="text-[12px] text-slate-500">{r.hint}</span>
+                  {on && (
+                    <span className="absolute right-2 top-2 flex h-4 w-4 items-center justify-center rounded-full bg-brand-700 text-white">
+                      <Check className="h-2.5 w-2.5" />
+                    </span>
+                  )}
+                </label>
+              );
+            })}
+          </div>
+          {draft.relation && draft.relation !== 'self' && (
+            <div className="mt-3">
+              <FieldLabel htmlFor="rc-note" optional={!strict}>
+                {draft.relation === 'other' ? 'Who are you?' : 'Where / which desk?'}
+              </FieldLabel>
+              <input
+                id="rc-note"
+                className="input h-11"
+                placeholder={draft.relation === 'other' ? 'e.g. driver, store keeper' : 'e.g. Gate 2, 3rd floor reception'}
+                value={draft.relationNote}
+                onChange={(e) => set('relationNote', e.target.value)}
+                maxLength={80}
+              />
+            </div>
+          )}
+        </fieldset>
+
+        <div>
+          <FieldLabel htmlFor="rc-phone" optional={!strict}>
+            Mobile number
+          </FieldLabel>
+          <div className="flex">
+            <span className="inline-flex items-center rounded-l-lg border border-r-0 border-slate-300 bg-slate-50 px-3 text-[14px] text-slate-500">+91</span>
+            <input
+              id="rc-phone"
+              className="input h-11 rounded-l-none"
+              inputMode="tel"
+              placeholder="10-digit mobile"
+              value={draft.phone}
+              onChange={(e) => set('phone', e.target.value.replace(/[^\d+ -]/g, ''))}
+              maxLength={15}
+              autoComplete="tel-national"
+            />
+          </div>
+        </div>
+      </Step>
+
+      <Step n={2} title="What did you receive?" hint="Our main check: did the invoice and the delivery challan reach you with the goods?" done={papersDone}>
+        <label
+          className={clsx(
+            'flex cursor-pointer items-center gap-3 rounded-xl border p-3.5 transition',
+            draft.parcelReceived ? 'border-emerald-200 bg-emerald-50/40' : 'border-slate-200 hover:border-slate-300'
+          )}
+        >
+          <input type="checkbox" checked={draft.parcelReceived} onChange={(e) => set('parcelReceived', e.target.checked)} className="h-5 w-5 accent-emerald-600" />
+          <span>
+            <span className="block text-[14px] font-semibold text-slate-900">
+              Parcel received<span className="ml-0.5 text-red-600">*</span>
+            </span>
+            <span className="block text-[12px] text-slate-500">I have the goods in hand</span>
+          </span>
+        </label>
+        <DocumentQuestion
+          title="Invoice"
+          number={documents?.invoiceNumber}
+          value={draft.invoiceReceived}
+          onAnswer={(v) => set('invoiceReceived', v)}
+          photo={invoicePhoto}
+          onPhoto={(f) => pick(f, setInvoicePhoto, true)}
+          onRemovePhoto={() => setInvoicePhoto(null)}
+          photoRequired={false}
+          camera={strict}
+        />
+        <DocumentQuestion
+          title="Delivery challan"
+          number={documents?.challanNumber}
+          value={draft.challanReceived}
+          onAnswer={(v) => set('challanReceived', v)}
+          photo={challanPhoto}
+          onPhoto={(f) => pick(f, setChallanPhoto, true)}
+          onRemovePhoto={() => setChallanPhoto(null)}
+          photoRequired={false}
+          camera={strict}
+        />
+      </Step>
+
+      <Step n={3} title="Photo of the parcel (optional)" hint="The parcel, or the person holding it. Up to 3 photos." done={photoDone}>
+        <div className="grid grid-cols-3 gap-2">
           {photos.map((p, i) => (
             <div key={p.url} className="relative">
-              <img src={p.url} alt={`Photo ${i + 1}`} className="h-24 w-24 rounded-lg border border-slate-200 object-cover" />
+              <img src={p.url} alt={`Photo ${i + 1}`} className="aspect-square w-full rounded-xl border border-slate-200 object-cover" />
               <button
                 type="button"
                 onClick={() => setPhotos((list) => list.filter((x) => x !== p))}
                 aria-label={`Remove photo ${i + 1}`}
-                className="absolute -right-2 -top-2 flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-[12px] text-white"
+                className="absolute -right-1.5 -top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-slate-900 text-[13px] text-white shadow"
               >
                 ×
               </button>
             </div>
           ))}
           {photos.length < MAX_PHOTOS && (
-            <label className="flex h-24 w-24 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-slate-300 text-center text-[12px] text-slate-600 hover:border-brand-500">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
-                <path d="M4 8h3l2-3h6l2 3h3v11H4z" strokeLinejoin="round" />
-                <circle cx="12" cy="13" r="3.5" />
-              </svg>
-              {photos.length ? 'Add another' : bilingual ? 'Take photo · फ़ोटो लें' : 'Add photo'}
+            <label
+              className={clsx(
+                'flex aspect-square cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-brand-200 bg-brand-50/40 text-center text-[12px] font-semibold text-brand-800 transition hover:border-brand-400 hover:bg-brand-50',
+                !photos.length && 'col-span-3 aspect-auto h-36'
+              )}
+            >
+              <CameraIcon className="h-7 w-7" />
+              {photos.length ? 'Add another' : 'Take photo of the parcel'}
               <input
                 type="file"
                 accept="image/*"
-                capture={bilingual ? 'environment' : undefined}
-                multiple={!bilingual}
+                capture={strict ? 'environment' : undefined}
+                multiple={!strict}
                 className="sr-only"
                 onChange={(e) => {
                   addPhotos(e.target.files);
@@ -251,69 +562,9 @@ export function ReceiptForm({
             </label>
           )}
         </div>
-      </div>
+      </Step>
 
-      <fieldset>
-        <legend className="mb-1.5 text-[13px] font-medium text-slate-800">
-          What did you receive?{bilingual && <span className="ml-1.5 font-normal text-slate-500">· आपको क्या मिला?</span>}
-        </legend>
-        <div className="space-y-2">
-          {RECEIPT_CHECKS.map((c) => (
-            <label
-              key={c.key}
-              className={clsx(
-                'flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 text-[13px] transition',
-                draft[c.key] ? 'border-brand-600 bg-brand-50/60' : 'border-slate-200 hover:border-slate-300'
-              )}
-            >
-              <input type="checkbox" checked={draft[c.key]} onChange={(e) => set(c.key, e.target.checked)} className="mt-0.5 h-4 w-4 accent-brand-800" />
-              <span>
-                <span className="block font-medium text-slate-800">
-                  {c.label}
-                  {c.required && <span className="ml-1 font-normal text-slate-500">(required)</span>}
-                </span>
-                {bilingual && <span className="block text-[12px] text-slate-500">{c.hi}</span>}
-              </span>
-            </label>
-          ))}
-        </div>
-        {draft.parcelReceived && (!draft.invoiceReceived || !draft.challanReceived) && (
-          <p className="mt-1.5 text-[12px] text-amber-700">
-            Leave a box unticked if that paper didn’t come - we’ll send it to you.
-            {bilingual && <span className="block">अगर कोई कागज़ नहीं मिला तो खाली छोड़ दें - हम भेज देंगे।</span>}
-          </p>
-        )}
-      </fieldset>
-
-      <div>
-        <Label hi="पार्सल की हालत" bilingual={bilingual}>
-          Condition
-        </Label>
-        <select className={input} value={draft.condition} onChange={(e) => set('condition', e.target.value as Condition)}>
-          {CONDITIONS.map((c) => (
-            <option key={c.value} value={c.value}>
-              {c.label}
-              {bilingual ? ` · ${c.hi}` : ''}
-            </option>
-          ))}
-        </select>
-        {draft.condition !== 'good' && (
-          <textarea
-            className={clsx(input, 'mt-2')}
-            rows={2}
-            placeholder="What’s wrong?"
-            aria-label="Describe the problem"
-            value={draft.remarks}
-            onChange={(e) => set('remarks', e.target.value)}
-            maxLength={500}
-          />
-        )}
-      </div>
-
-      <div>
-        <Label hi="यहाँ उंगली से हस्ताक्षर करें" bilingual={bilingual}>
-          Signature of the person receiving
-        </Label>
+      <Step n={4} title="Signature" hint="The person receiving signs with a finger." done={signDone}>
         {signatureFile ? (
           <div className="flex items-end gap-3">
             <img src={signatureFile.url} alt="Signature picture" className="h-24 rounded-lg border border-slate-200 bg-white object-contain" />
@@ -322,46 +573,103 @@ export function ReceiptForm({
             </button>
           </div>
         ) : (
-          <SignaturePad ref={signature} label={bilingual ? 'Sign here with your finger · यहाँ हस्ताक्षर करें' : 'Sign here'} onChange={setSigned} />
+          <SignaturePad ref={signature} label="Sign here with your finger" onChange={setSigned} />
         )}
-        {!bilingual && !signatureFile && (
-          <label className="mt-1 inline-block cursor-pointer text-[12px] font-medium text-brand-700 hover:text-brand-900">
+        {!strict && !signatureFile && (
+          <label className="inline-block cursor-pointer text-[12px] font-medium text-brand-700 hover:text-brand-900">
             Or upload a picture of the signature the client sent
             <input
               type="file"
               accept="image/*"
               className="sr-only"
-              onChange={async (e) => {
+              onChange={(e) => {
                 const f = e.target.files?.[0];
                 e.target.value = '';
-                if (!f) return;
-                try {
-                  const blob = await compressImage(f, 1000, 0.8);
-                  setSignatureFile({ blob, url: URL.createObjectURL(blob) });
-                } catch (err) {
-                  setError((err as Error).message);
-                }
+                if (f) pick(f, setSignatureFile);
               }}
             />
           </label>
         )}
-      </div>
+      </Step>
 
-      <label className="flex items-start gap-2 text-[13px] text-slate-700">
-        <input type="checkbox" checked={shareLocation} onChange={(e) => setShareLocation(e.target.checked)} className="mt-0.5 accent-brand-800" />
-        <span>
-          Add my location as proof (optional)
-          {bilingual && <span className="block text-[12px] text-slate-500">लोकेशन जोड़ें (वैकल्पिक)</span>}
-        </span>
-      </label>
+      {strict && (
+        <Step n={5} title="Your location" hint="Confirms where the parcel was received." done={locationDone}>
+          {geo.status === 'done' ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3.5 py-3">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-8 w-8 items-center justify-center rounded-full bg-emerald-600 text-white">
+                  <Check className="h-4 w-4" />
+                </span>
+                <div>
+                  <p className="text-[13px] font-semibold text-emerald-900">Location added</p>
+                  <p className="font-mono text-[12px] text-emerald-800">
+                    {geo.value.lat.toFixed(5)}, {geo.value.lng.toFixed(5)} · ±{geo.value.accuracy} m
+                  </p>
+                </div>
+              </div>
+              <button type="button" onClick={locate} className="text-[12px] font-medium text-slate-600 hover:text-slate-900">
+                Refresh
+              </button>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={locate}
+                disabled={geo.status === 'locating'}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-brand-700 bg-white text-[14px] font-semibold text-brand-800 transition hover:bg-brand-50 disabled:opacity-60"
+              >
+                {geo.status === 'locating' ? (
+                  <>
+                    <Spinner /> Finding your location…
+                  </>
+                ) : (
+                  <>
+                    <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" aria-hidden>
+                      <path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 1113 0c0 5.4-6.5 11-6.5 11z" strokeLinejoin="round" />
+                      <circle cx="12" cy="10" r="2.4" />
+                    </svg>
+                    Share my location
+                  </>
+                )}
+              </button>
+              {geo.status === 'denied' && (
+                <p className="rounded-lg bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-900">
+                  Location is blocked for this page. Tap the lock or settings icon next to the web address, allow <strong>Location</strong>, then tap “Share my
+                  location” again.
+                </p>
+              )}
+              {geo.status === 'unavailable' && (
+                <p className="rounded-lg bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-900">
+                  Couldn’t get a location fix. Turn on Location (GPS) on the phone and try again.
+                </p>
+              )}
+            </>
+          )}
+        </Step>
+      )}
+
+      {strict && (
+        <p className="flex items-start gap-2 px-1 text-[12px] leading-relaxed text-slate-500">
+          <svg className="mt-0.5 h-4 w-4 shrink-0 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden>
+            <path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" strokeLinejoin="round" />
+          </svg>
+          As proof of delivery we record the time, your location, the device used and its IP address along with this confirmation.
+        </p>
+      )}
 
       {error && (
-        <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-700">
+        <p ref={errorRef} role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] font-medium text-red-700">
           {error}
         </p>
       )}
 
-      <button type="submit" disabled={busy} aria-busy={busy} className="btn-primary inline-flex w-full items-center justify-center gap-2 py-3 text-[15px]">
+      <button
+        type="submit"
+        disabled={busy}
+        aria-busy={busy}
+        className="btn-primary inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl text-[15px] shadow-lg shadow-brand-900/15"
+      >
         {busy && <Spinner />}
         {submitLabel}
       </button>

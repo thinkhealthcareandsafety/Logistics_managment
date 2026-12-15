@@ -43,16 +43,52 @@ function imageType(buf) {
 const text = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
 
-/** Checks and shapes a submitted receipt (multer files + text fields). */
-function parseReceipt(body = {}, files = {}, shipment) {
+/** The invoice number(s) the client should have got - Zoho's, else the one on the booking. */
+function invoiceNumberOf(shipment) {
+  return shipment.zohoInvoice?.number || shipment.booking?.invoiceNumber || '';
+}
+const challanNumberOf = (shipment) => shipment.booking?.challanNumber || '';
+
+/** One optional picture field (invoice / challan photo), checked by its real bytes. */
+function imageFile(file, what) {
+  if (!file) return undefined;
+  const type = imageType(file.buffer);
+  if (!type) throw new ApiError(400, `The ${what} photo must be a JPG, PNG or WebP picture`);
+  return { data: file.buffer, type };
+}
+
+/** "true" / "false" from the form; null when the question wasn't answered. */
+function answer(v) {
+  if (v === true || v === 'true' || v === 'on' || v === '1' || v === 'yes') return true;
+  if (v === false || v === 'false' || v === '0' || v === 'no') return false;
+  return null;
+}
+
+/**
+ * Checks and shapes a submitted receipt (multer files + text fields). `strict` is the
+ * receiver's own link: mobile, details and location are required there. Photos (parcel,
+ * invoice, challan) are optional for now. Staff recording a receipt the client sent
+ * some other way may not have all of that.
+ */
+function parseReceipt(body = {}, files = {}, shipment, { strict = false } = {}) {
   const receivedBy = text(body.receivedBy, 80);
   if (receivedBy.length < 2) throw new ApiError(400, 'Enter the name of the person who received the parcel');
   const relation = RELATIONS.includes(body.relation) ? body.relation : null;
   if (!relation) throw new ApiError(400, 'Choose who received it (yourself, security, reception...)');
+  const relationNote = text(body.relationNote, 80);
+  if (strict && relation !== 'self' && relationNote.length < 2) {
+    throw new ApiError(400, 'Add a few words about who received it (e.g. Gate 2 guard, store in-charge)');
+  }
+  const phone = text(body.phone, 20).replace(/[^\d+ -]/g, '');
+  if (strict && phone.replace(/\D/g, '').length < 10) throw new ApiError(400, 'Enter a valid 10-digit mobile number');
   const condition = CONDITIONS.includes(body.condition) ? body.condition : 'good';
-  const ticked = (v) => v === true || v === 'true' || v === 'on' || v === '1';
-  const checks = { parcel: ticked(body.parcelReceived), invoice: ticked(body.invoiceReceived), challan: ticked(body.challanReceived) };
+
+  const checks = { parcel: answer(body.parcelReceived) === true, invoice: answer(body.invoiceReceived), challan: answer(body.challanReceived) };
   if (!checks.parcel) throw new ApiError(400, 'Tick “Parcel received” to confirm the delivery');
+  if (checks.invoice === null) throw new ApiError(400, 'Answer whether the invoice came with the parcel');
+  if (checks.challan === null) throw new ApiError(400, 'Answer whether the delivery challan came with the parcel');
+  const invoicePhoto = checks.invoice ? imageFile(files.invoicePhoto?.[0], 'invoice') : undefined;
+  const challanPhoto = checks.challan ? imageFile(files.challanPhoto?.[0], 'delivery challan') : undefined;
 
   const sigFile = files.signature?.[0];
   const sigType = imageType(sigFile?.buffer);
@@ -62,7 +98,6 @@ function parseReceipt(body = {}, files = {}, shipment) {
     if (!type) throw new ApiError(400, 'Photos must be JPG, PNG or WebP pictures');
     return { data: f.buffer, type };
   });
-  if (!photos.length) throw new ApiError(400, 'Add a photo of the parcel or the person receiving it');
 
   // The receiver's own clock (they may have filled it in offline and sent it later),
   // kept within sense: not before the shipment left, not in the future.
@@ -75,16 +110,20 @@ function parseReceipt(body = {}, files = {}, shipment) {
   const lat = num(body.lat);
   const lng = num(body.lng);
   const validGeo = lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+  if (strict && !validGeo) throw new ApiError(400, 'Share your location - it is part of the proof of delivery');
   return {
     receivedBy,
     relation,
-    relationNote: text(body.relationNote, 80),
-    phone: text(body.phone, 20).replace(/[^\d+ -]/g, ''),
+    relationNote,
+    phone,
     condition,
     checks,
     remarks: text(body.remarks, 500),
     receivedAt,
     photos,
+    invoicePhoto,
+    challanPhoto,
+    documents: { invoiceNumber: invoiceNumberOf(shipment), challanNumber: challanNumberOf(shipment) },
     signature: { data: sigFile.buffer, type: sigType },
     location: validGeo ? { lat, lng, accuracy: num(body.accuracy) } : undefined,
   };
@@ -148,6 +187,7 @@ async function resetReceipt(shipment) {
   }
   shipment.receipt = { confirmedAt: null, receivedAt: null, receivedBy: '', relation: '', condition: '', via: '', invoiceReceived: null, challanReceived: null };
   shipment.receiptToken = undefined; // the old link stops working
+  shipment.receiptReminderSentAt = null;
   await shipment.save();
 }
 
@@ -165,10 +205,26 @@ function receiptView(r) {
     receivedAt: r.receivedAt,
     confirmedAt: r.createdAt,
     photoCount: r.photos?.length || 0,
+    // Works on a receipt loaded without picture bytes too (the type stays).
+    hasInvoicePhoto: Boolean(r.invoicePhoto?.type),
+    hasChallanPhoto: Boolean(r.challanPhoto?.type),
+    documents: { invoiceNumber: r.documents?.invoiceNumber || '', challanNumber: r.documents?.challanNumber || '' },
     location: r.location?.lat != null ? r.location : null,
     via: r.via,
     recordedByName: r.recordedByName,
+    ip: r.ip || '',
+    userAgent: r.userAgent || '',
   };
 }
 
-module.exports = { receiptLink, parseReceipt, saveReceipt, resetReceipt, receiptView, imageType, MAX_PHOTOS };
+module.exports = {
+  receiptLink,
+  parseReceipt,
+  saveReceipt,
+  resetReceipt,
+  receiptView,
+  imageType,
+  invoiceNumberOf,
+  challanNumberOf,
+  MAX_PHOTOS,
+};

@@ -1,7 +1,7 @@
 const cron = require('node-cron');
 const Shipment = require('../models/Shipment');
 const { refreshBatch, backfillDeliveredAt } = require('../services/tracking.service');
-const { retryPendingDeliveryNotices } = require('../services/customerNotification.service');
+const { retryPendingDeliveryNotices, sendPendingReceiptRequests } = require('../services/customerNotification.service');
 const env = require('../config/env');
 const logger = require('../config/logger');
 
@@ -27,6 +27,9 @@ async function runRefreshCycle() {
   await retryPendingDeliveryNotices().catch((err) =>
     logger.error(`Delivery thank-you retry failed: ${err.message}`)
   );
+  // The receipt link (proof the invoice and challan arrived) for anyone the thank-you
+  // didn't carry it to, and one reminder if nobody has confirmed after two days.
+  await sendPendingReceiptRequests().catch((err) => logger.error(`Delivery receipt requests failed: ${err.message}`));
   // Same reason: a delivered shipment missing its delivered date won't be refreshed again.
   await backfillDeliveredAt().catch((err) => logger.error(`Delivered-date backfill failed: ${err.message}`));
 

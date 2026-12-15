@@ -1,12 +1,23 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { format } from 'date-fns';
+import clsx from 'clsx';
 import { apiClient } from '../api/client';
 import { Skeleton, SkeletonRegion } from '../components/ui/Loading';
 import { BrandMark } from '../components/ui/BrandMark';
 import { EMPTY_DRAFT, ReceiptForm, relationLabel, type ReceiptDraft, type ReceiptSubmission } from '../components/receipt/ReceiptForm';
 import { blobToDataUrl, dataUrlToBlob } from '../utils/image';
+
+interface Confirmed {
+  receivedBy: string;
+  relation: string;
+  receivedAt: string;
+  confirmedAt?: string | null;
+  invoiceReceived?: boolean | null;
+  challanReceived?: boolean | null;
+  reference?: string;
+}
 
 interface PublicReceipt {
   trackingNumber: string;
@@ -16,15 +27,27 @@ interface PublicReceipt {
   customerName: string;
   deliverTo: string;
   shippingDate: string | null;
-  confirmed: { receivedBy: string; relation: string; receivedAt: string } | null;
+  deliveredAt?: string | null;
+  boxes?: number | null;
+  invoiceNumber?: string;
+  challanNumber?: string;
+  orderNumber?: string;
+  confirmed: Confirmed | null;
 }
 
-/** A submission kept on the phone until it can be sent - photos as data URLs. */
-type Queued = Omit<ReceiptSubmission, 'photos' | 'signature'> & { photos: string[]; signature: string };
+/** A submission kept on the phone until it can be sent - pictures as data URLs. */
+type Queued = Omit<ReceiptSubmission, 'photos' | 'signature' | 'invoicePhoto' | 'challanPhoto'> & {
+  photos: string[];
+  signature: string;
+  invoicePhoto?: string;
+  challanPhoto?: string;
+};
 
 const queueKey = (t: string) => `th.receipt.queue.${t}`;
-const draftKey = (t: string) => `th.receipt.draft.${t}`;
+// v2: drafts from the older form (ticks, condition) aren't carried over.
+const draftKey = (t: string) => `th.receipt.draft2.${t}`;
 const RETRY_MS = 30_000;
+const FILE_FIELDS = new Set(['photos', 'signature', 'invoicePhoto', 'challanPhoto', 'location']);
 
 function load<T>(key: string): T | null {
   try {
@@ -46,7 +69,7 @@ function store(key: string, value: unknown) {
 async function toFormData(s: Queued) {
   const fd = new FormData();
   for (const [k, v] of Object.entries(s)) {
-    if (k === 'photos' || k === 'signature' || k === 'location' || v == null) continue;
+    if (FILE_FIELDS.has(k) || v == null) continue;
     fd.append(k, String(v));
   }
   if (s.location) {
@@ -55,15 +78,106 @@ async function toFormData(s: Queued) {
     fd.append('accuracy', String(s.location.accuracy));
   }
   for (const [i, p] of s.photos.entries()) fd.append('photos', await dataUrlToBlob(p), `photo-${i + 1}.jpg`);
+  if (s.invoicePhoto) fd.append('invoicePhoto', await dataUrlToBlob(s.invoicePhoto), 'invoice.jpg');
+  if (s.challanPhoto) fd.append('challanPhoto', await dataUrlToBlob(s.challanPhoto), 'challan.jpg');
   fd.append('signature', await dataUrlToBlob(s.signature), 'signature.png');
   return fd;
 }
 
+const when = (d?: string | null) => (d ? format(new Date(d), 'd MMM yyyy, h:mm a') : '');
+
+function Fact({ label, children, mono, highlight }: { label: string; children: ReactNode; mono?: boolean; highlight?: boolean }) {
+  return (
+    <div className={clsx('rounded-xl px-3 py-2.5', highlight ? 'bg-brand-50 ring-1 ring-inset ring-brand-100' : 'bg-slate-50')}>
+      <p className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{label}</p>
+      <p className={clsx('mt-0.5 truncate text-[14px] font-semibold text-slate-900', mono && 'font-mono tracking-tight')}>{children}</p>
+    </div>
+  );
+}
+
+/** What's in the box and the papers that should be with it. */
+function ShipmentCard({ data }: { data: PublicReceipt }) {
+  return (
+    <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <div className="bg-gradient-to-br from-brand-900 to-brand-700 px-4 py-4 text-white sm:px-5">
+        <p className="text-[12px] font-medium uppercase tracking-wider text-brand-100">Shipment for</p>
+        <p className="mt-0.5 text-[19px] font-semibold leading-tight">{data.customerName || 'ThinkHealth customer'}</p>
+        <p className="mt-1.5 text-[14px] text-brand-50">
+          {data.productName}
+          {data.quantity ? ` · ${data.quantity} unit${data.quantity === 1 ? '' : 's'}` : ''}
+          {data.boxes ? ` · ${data.boxes} box${data.boxes === 1 ? '' : 'es'}` : ''}
+        </p>
+      </div>
+      <div className="grid grid-cols-2 gap-2 p-3 sm:p-4">
+        <Fact label="Invoice no." mono highlight>
+          {data.invoiceNumber || <span className="font-sans font-normal text-slate-400">Not on record</span>}
+        </Fact>
+        <Fact label="Delivery challan no." mono highlight>
+          {data.challanNumber || <span className="font-sans font-normal text-slate-400">Not on record</span>}
+        </Fact>
+        <Fact label="AWB / tracking" mono>
+          {data.trackingNumber}
+        </Fact>
+        <Fact label="Courier">{data.carrierName || '-'}</Fact>
+        {data.orderNumber && (
+          <Fact label="Order no." mono>
+            {data.orderNumber}
+          </Fact>
+        )}
+        {data.deliverTo && <Fact label="Delivered to">{data.deliverTo}</Fact>}
+        {data.shippingDate && <Fact label="Shipped on">{format(new Date(data.shippingDate), 'd MMM yyyy')}</Fact>}
+        {data.deliveredAt && <Fact label="Delivered on">{format(new Date(data.deliveredAt), 'd MMM yyyy')}</Fact>}
+      </div>
+    </section>
+  );
+}
+
+function ConfirmedCard({ confirmed, data }: { confirmed: Confirmed; data?: PublicReceipt }) {
+  const paper = (label: string, v?: boolean | null) =>
+    v == null ? null : (
+      <li className={clsx('flex items-center justify-between rounded-lg px-3 py-2 text-[13px]', v ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900')}>
+        <span>{label}</span>
+        <span className="font-semibold">{v ? 'Received' : 'Not received - we’ll send a copy'}</span>
+      </li>
+    );
+  return (
+    <section className="overflow-hidden rounded-2xl border border-emerald-200 bg-white text-center shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+      <div className="bg-gradient-to-b from-emerald-50 to-white px-5 pb-4 pt-7">
+        <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-600 text-white shadow-lg shadow-emerald-600/25">
+          <svg className="h-7 w-7" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2.4" aria-hidden>
+            <path d="M4.5 10.5l3.5 3.5 7.5-8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </span>
+        <h1 className="mt-3 text-[19px] font-semibold text-emerald-900">Delivery confirmed</h1>
+        <p className="mt-1 text-[14px] text-slate-600">
+          Received by <strong className="text-slate-900">{confirmed.receivedBy}</strong> ({relationLabel(confirmed.relation)})
+          {confirmed.receivedAt && <> on {when(confirmed.receivedAt)}</>}.
+        </p>
+      </div>
+      <div className="space-y-3 px-5 pb-5 text-left">
+        {(confirmed.invoiceReceived != null || confirmed.challanReceived != null) && (
+          <ul className="space-y-1.5">
+            {paper(`Invoice${data?.invoiceNumber ? ` ${data.invoiceNumber}` : ''}`, confirmed.invoiceReceived)}
+            {paper(`Delivery challan${data?.challanNumber ? ` ${data.challanNumber}` : ''}`, confirmed.challanReceived)}
+          </ul>
+        )}
+        {confirmed.reference && (
+          <p className="rounded-lg bg-slate-50 px-3 py-2 text-center text-[12px] text-slate-500">
+            Reference <span className="font-mono font-semibold text-slate-800">{confirmed.reference}</span>
+          </p>
+        )}
+        <p className="text-center text-[13px] text-slate-500">Thank you - you can close this page.</p>
+      </div>
+    </section>
+  );
+}
+
 /**
- * The delivery receipt, opened from the QR on the delivery slip or a shared link. Whoever
- * takes the parcel in - the client, the watchman, reception - gives their name, a photo
- * and a signature. No sign-in. With no internet, it's kept on the phone and sent by
- * itself when the connection is back.
+ * The delivery receipt, opened from the link emailed on delivery or the QR on the
+ * delivery slip. Whoever takes the parcel in confirms who they are, whether the invoice
+ * and delivery challan came (with a photo of each), a photo, a signature and their
+ * location. No sign-in. With no internet, it's kept on the phone and sent by itself
+ * when the connection is back.
  */
 export function ReceiveDelivery() {
   const { token = '' } = useParams<{ token: string }>();
@@ -79,7 +193,7 @@ export function ReceiveDelivery() {
   });
   const errorStatus = (error as { response?: { status?: number } } | null)?.response?.status;
   const [queued, setQueued] = useState<Queued | null>(() => load<Queued>(queueKey(token)));
-  const [done, setDone] = useState<PublicReceipt['confirmed']>(null);
+  const [done, setDone] = useState<Confirmed | null>(null);
   const [sending, setSending] = useState(false);
   const [laterError, setLaterError] = useState('');
 
@@ -87,7 +201,7 @@ export function ReceiveDelivery() {
   const send = useCallback(
     async (s: Queued) => {
       try {
-        const res = await apiClient.post<{ confirmed: PublicReceipt['confirmed'] }>(`/public/receipts/${token}`, await toFormData(s), {
+        const res = await apiClient.post<{ confirmed: Confirmed }>(`/public/receipts/${token}`, await toFormData(s), {
           timeout: 60_000,
         });
         store(queueKey(token), null);
@@ -146,6 +260,8 @@ export function ReceiveDelivery() {
       ...sub,
       photos: await Promise.all(sub.photos.map(blobToDataUrl)),
       signature: await blobToDataUrl(sub.signature),
+      invoicePhoto: sub.invoicePhoto ? await blobToDataUrl(sub.invoicePhoto) : undefined,
+      challanPhoto: sub.challanPhoto ? await blobToDataUrl(sub.challanPhoto) : undefined,
     };
     if (navigator.onLine && (await send(q))) return;
     // Offline (or the upload failed): keep it on this phone and send it later.
@@ -157,53 +273,59 @@ export function ReceiveDelivery() {
   const draft = load<ReceiptDraft>(draftKey(token)) || EMPTY_DRAFT;
 
   return (
-    <div className="min-h-screen bg-slate-50">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-xl items-center gap-2.5 px-4 py-3">
-          <BrandMark size={32} />
-          <div>
-            <p className="text-[14px] font-semibold text-slate-900">Delivery receipt</p>
-            <p className="text-[12px] text-slate-500">ThinkHealth · डिलीवरी की पुष्टि</p>
+    <div className="min-h-screen bg-gradient-to-b from-brand-50/70 via-slate-50 to-slate-50">
+      <header className="sticky top-0 z-10 border-b border-slate-200/80 bg-white/90 backdrop-blur">
+        <div className="mx-auto flex max-w-xl items-center justify-between gap-3 px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <BrandMark size={34} />
+            <div>
+              <p className="text-[15px] font-semibold leading-tight text-slate-900">Delivery confirmation</p>
+              <p className="text-[12px] text-slate-500">ThinkHealth · Proof of delivery</p>
+            </div>
           </div>
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
+            <svg className="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" aria-hidden>
+              <rect x="5" y="11" width="14" height="9" rx="2" />
+              <path d="M8 11V8a4 4 0 118 0v3" />
+            </svg>
+            Secure
+          </span>
         </div>
       </header>
 
-      <main className="mx-auto max-w-xl px-4 py-5">
+      <main className="mx-auto max-w-xl space-y-4 px-4 py-5 pb-10">
         {isLoading && !queued ? (
           <SkeletonRegion label="Loading the shipment">
-            <Skeleton className="h-24 w-full rounded-xl" />
-            <Skeleton className="mt-4 h-64 w-full rounded-xl" />
+            <Skeleton className="h-44 w-full rounded-2xl" />
+            <Skeleton className="mt-4 h-72 w-full rounded-2xl" />
           </SkeletonRegion>
         ) : confirmed ? (
-          <section className="rounded-xl border border-emerald-200 bg-emerald-50 p-5 text-center">
-            <p className="text-[28px]" aria-hidden>✓</p>
-            <h1 className="mt-1 text-[17px] font-semibold text-emerald-900">Delivery confirmed · पुष्टि हो गई</h1>
-            <p className="mt-1 text-[14px] text-emerald-800">
-              Received by {confirmed.receivedBy} ({relationLabel(confirmed.relation)})
-              {confirmed.receivedAt && <> on {format(new Date(confirmed.receivedAt), 'd MMM yyyy, h:mm a')}</>}.
-            </p>
-            <p className="mt-2 text-[13px] text-emerald-700">Thank you - you can close this page.</p>
-          </section>
+          <>
+            <ConfirmedCard confirmed={confirmed} data={data} />
+            {data && <ShipmentCard data={data} />}
+          </>
         ) : queued ? (
-          <section className="rounded-xl border border-amber-200 bg-amber-50 p-5 text-center">
-            <h1 className="text-[17px] font-semibold text-amber-900">Saved on this phone · फ़ोन में सेव हो गया</h1>
+          <section className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-center">
+            <h1 className="text-[17px] font-semibold text-amber-900">Saved on this phone</h1>
             <p className="mt-2 text-[14px] leading-relaxed text-amber-900">
-              There’s no internet right now. Your receipt is saved and will be sent by itself as soon as the connection is back - keep this
-              page open, or open the same link again later.
+              There’s no internet right now. Your confirmation is saved and will be sent by itself as soon as the connection is back - keep this page
+              open, or open the same link again later.
             </p>
-            <p className="mt-1 text-[13px] text-amber-800">इंटरनेट आते ही यह अपने-आप भेज दिया जाएगा।</p>
-            <p className="mt-3 text-[12px] text-amber-700">{sending ? 'Sending…' : 'Waiting for internet…'}</p>
+            <p className="mt-3 inline-flex items-center gap-2 text-[12px] font-medium text-amber-700">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-amber-500" aria-hidden />
+              {sending ? 'Sending…' : 'Waiting for internet…'}
+            </p>
           </section>
         ) : !data ? (
-          <section className="rounded-xl border border-slate-200 bg-white p-5 text-center">
+          <section className="rounded-2xl border border-slate-200 bg-white p-6 text-center">
             {errorStatus === 404 ? (
               <>
-                <h1 className="text-[16px] font-semibold text-slate-900">This receipt link has been replaced</h1>
+                <h1 className="text-[16px] font-semibold text-slate-900">This confirmation link has been replaced</h1>
                 <p className="mt-1 text-[14px] text-slate-600">Please ask ThinkHealth for the new link.</p>
               </>
             ) : (
               <>
-                <h1 className="text-[16px] font-semibold text-slate-900">Couldn’t open the receipt just now</h1>
+                <h1 className="text-[16px] font-semibold text-slate-900">Couldn’t open the page just now</h1>
                 <p className="mt-1 text-[14px] text-slate-600">
                   {errorStatus === 429 ? 'Too many tries in a short time - wait a few minutes,' : 'Check the internet,'} then try again.
                 </p>
@@ -215,40 +337,27 @@ export function ReceiveDelivery() {
           </section>
         ) : (
           <>
-            <section className="rounded-xl border border-slate-200 bg-white p-4">
-              <p className="text-[12px] text-slate-500">Shipment for · पार्सल</p>
-              <p className="mt-0.5 text-[16px] font-semibold text-slate-900">{data.customerName || 'ThinkHealth customer'}</p>
-              <p className="mt-1 text-[13px] text-slate-600">
-                {data.productName}
-                {data.quantity ? ` · ${data.quantity} unit${data.quantity === 1 ? '' : 's'}` : ''}
+            <div className="px-1">
+              <h1 className="text-[21px] font-semibold leading-tight text-slate-900">Confirm you received this parcel</h1>
+              <p className="mt-1 text-[14px] leading-relaxed text-slate-600">
+                Please check that the <strong className="text-slate-800">invoice</strong> and the <strong className="text-slate-800">delivery challan</strong>{' '}
+                came with the goods. It takes about two minutes.
               </p>
-              <p className="mt-1 text-[12px] tabular-nums text-slate-500">
-                {data.carrierName} · AWB {data.trackingNumber}
-                {data.deliverTo ? ` · ${data.deliverTo}` : ''}
+            </div>
+            <ShipmentCard data={data} />
+            {laterError && (
+              <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-[13px] text-red-700">
+                The saved confirmation couldn’t be sent: {laterError}
               </p>
-            </section>
-
-            <section className="mt-4 rounded-xl border border-slate-200 bg-white p-4">
-              <h1 className="text-[16px] font-semibold text-slate-900">Confirm you received this parcel</h1>
-              <p className="mt-0.5 text-[13px] text-slate-500">
-                Anyone who takes it in can fill this - the client, security, reception or a colleague.
-                <span className="block">पार्सल लेने वाला कोई भी व्यक्ति यह भर सकता है।</span>
-              </p>
-              {laterError && (
-                <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-[13px] text-red-700">
-                  The saved receipt couldn’t be sent: {laterError}
-                </p>
-              )}
-              <div className="mt-4">
-                <ReceiptForm
-                  bilingual
-                  initial={draft}
-                  onDraft={(d) => store(draftKey(token), d)}
-                  onSubmit={submit}
-                  submitLabel="Confirm delivery · पुष्टि करें"
-                />
-              </div>
-            </section>
+            )}
+            <ReceiptForm
+              mode="receiver"
+              documents={{ invoiceNumber: data.invoiceNumber, challanNumber: data.challanNumber }}
+              initial={draft}
+              onDraft={(d) => store(draftKey(token), d)}
+              onSubmit={submit}
+              submitLabel="Confirm delivery"
+            />
           </>
         )}
       </main>

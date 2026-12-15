@@ -5,16 +5,30 @@ const User = require('../models/User');
 const StockSettings = require('../models/StockSettings');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
-const { receiptLink, parseReceipt, saveReceipt, resetReceipt, receiptView, MAX_PHOTOS } = require('../services/receipt.service');
+const {
+  receiptLink,
+  parseReceipt,
+  saveReceipt,
+  resetReceipt,
+  receiptView,
+  invoiceNumberOf,
+  challanNumberOf,
+  MAX_PHOTOS,
+} = require('../services/receipt.service');
 
 /** Photos are shrunk on the phone before sending; these caps stop anything oversized. */
 const receiptUpload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 4 * 1024 * 1024, files: MAX_PHOTOS + 1, fields: 20, fieldSize: 2000 },
+  limits: { fileSize: 4 * 1024 * 1024, files: MAX_PHOTOS + 3, fields: 20, fieldSize: 2000 },
 }).fields([
   { name: 'photos', maxCount: MAX_PHOTOS },
+  { name: 'invoicePhoto', maxCount: 1 },
+  { name: 'challanPhoto', maxCount: 1 },
   { name: 'signature', maxCount: 1 },
 ]);
+
+/** Picture bytes stay out of anything that isn't the image endpoint itself. */
+const NO_IMAGE_BYTES = '-photos.data -signature.data -invoicePhoto.data -challanPhoto.data';
 
 /** City and state it's going to - the address entered, else what the courier reports. */
 const placeOf = (s) =>
@@ -32,7 +46,21 @@ async function shipmentForToken(token) {
 
 // ─────────────────────────── Public: the receiver's link ───────────────────────────
 
-/** What the receiver needs to recognise the parcel - nothing about prices or invoices. */
+/** What the confirmed screen shows - and the reference the receiver can quote back to us. */
+const confirmedView = (shipment, receipt) => ({
+  receivedBy: receipt.receivedBy,
+  relation: receipt.relation,
+  receivedAt: receipt.receivedAt,
+  confirmedAt: receipt.confirmedAt || receipt.createdAt || null,
+  invoiceReceived: receipt.invoiceReceived ?? receipt.checks?.invoice ?? null,
+  challanReceived: receipt.challanReceived ?? receipt.checks?.challan ?? null,
+  reference: `POD-${shipment.trackingNumber}`,
+});
+
+/**
+ * What the receiver needs to recognise the parcel and check the papers that came with
+ * it: the invoice and delivery challan numbers - never prices or amounts.
+ */
 const getPublicReceipt = asyncHandler(async (req, res) => {
   const shipment = await shipmentForToken(req.params.token);
   res.json({
@@ -43,17 +71,20 @@ const getPublicReceipt = asyncHandler(async (req, res) => {
     customerName: shipment.customerInfo?.name || '',
     deliverTo: placeOf(shipment),
     shippingDate: shipment.shippingDate,
-    confirmed: shipment.receipt?.confirmedAt
-      ? { receivedBy: shipment.receipt.receivedBy, relation: shipment.receipt.relation, receivedAt: shipment.receipt.receivedAt }
-      : null,
+    deliveredAt: shipment.deliveredAt || null,
+    boxes: shipment.booking?.boxes || null,
+    invoiceNumber: invoiceNumberOf(shipment),
+    challanNumber: challanNumberOf(shipment),
+    orderNumber: shipment.zohoShipment?.salesorderNumber || '',
+    confirmed: shipment.receipt?.confirmedAt ? confirmedView(shipment, shipment.receipt) : null,
   });
 });
 
 const submitPublicReceipt = asyncHandler(async (req, res) => {
   const shipment = await shipmentForToken(req.params.token);
-  const fields = parseReceipt(req.body, req.files, shipment);
+  const fields = parseReceipt(req.body, req.files, shipment, { strict: true });
   const receipt = await saveReceipt(shipment, fields, { via: 'link', ip: req.ip, userAgent: req.headers['user-agent'] });
-  res.status(201).json({ confirmed: { receivedBy: receipt.receivedBy, relation: receipt.relation, receivedAt: receipt.receivedAt } });
+  res.status(201).json({ confirmed: confirmedView(shipment, receipt) });
 });
 
 // ─────────────────────────── Staff ───────────────────────────
@@ -67,16 +98,17 @@ async function ownShipment(req) {
 /** The receipt (without pictures) and the link to share with whoever will receive it. */
 const getReceipt = asyncHandler(async (req, res) => {
   const shipment = await ownShipment(req);
-  const receipt = await DeliveryReceipt.findOne({ shipmentId: shipment._id }).select('-photos.data -signature.data');
+  const receipt = await DeliveryReceipt.findOne({ shipmentId: shipment._id }).select(NO_IMAGE_BYTES);
   res.json({ link: await receiptLink(shipment), receipt: receiptView(receipt) });
 });
 
-/** A receipt photo (?n=0..2) or the signature (?n=signature). */
+/** A receipt photo (?n=0..2), the signature (?n=signature), or the invoice / challan photo (?n=invoice|challan). */
 const getReceiptImage = asyncHandler(async (req, res) => {
   const shipment = await ownShipment(req);
   const receipt = await DeliveryReceipt.findOne({ shipmentId: shipment._id });
   if (!receipt) throw new ApiError(404, 'No receipt yet');
-  const image = req.query.n === 'signature' ? receipt.signature : receipt.photos[Number(req.query.n) || 0];
+  const named = { signature: receipt.signature, invoice: receipt.invoicePhoto, challan: receipt.challanPhoto };
+  const image = Object.hasOwn(named, String(req.query.n)) ? named[req.query.n] : receipt.photos[Number(req.query.n) || 0];
   if (!image) throw new ApiError(404, 'No such picture');
   res.set('Content-Type', image.type);
   res.set('Cache-Control', 'private, max-age=3600');

@@ -86,9 +86,9 @@ function buildDeliveryFeedbackEmail({ shipment, trackingUrl, feedbackUrl, receip
         ${
           receiptUrl
             ? `<p style="font-size:15px; color:#111827; margin:20px 0 8px;">
-          Please confirm you received it - who collected it, a photo and a signature. Anyone at your office can do it.
+          Please confirm you received it, along with the invoice and delivery challan. Anyone at your office can do it.
         </p>
-        ${receiptChecklist()}
+        ${receiptChecklist(shipment)}
         <p style="margin:0 0 8px;">${button(receiptUrl, 'Confirm delivery received', '#0f4c5c')}</p>`
             : ''
         }
@@ -102,33 +102,47 @@ function buildDeliveryFeedbackEmail({ shipment, trackingUrl, feedbackUrl, receip
   return { subject, html };
 }
 
-/** The three things the receiver ticks on the receipt form, listed so they know before opening it. */
-function receiptChecklist() {
-  const row = (label) =>
-    `<tr><td style="padding:3px 8px 3px 0; vertical-align:top;"><span style="display:inline-block; width:14px; height:14px; border:1.5px solid #0f4c5c; border-radius:3px;"></span></td><td style="padding:3px 0; font-size:14px; color:#374151;">${esc(label)}</td></tr>`;
-  return `<p style="font-size:13px; color:#6b7280; margin:0 0 4px;">On the form you’ll tick:</p>
-        <table style="margin:0 0 14px; border-collapse:collapse;">
+/**
+ * What the receiver confirms on the receipt form, with the invoice and challan numbers
+ * to look for in the box - listed so they have the papers to hand before opening it.
+ */
+function receiptChecklist(shipment) {
+  const invoiceNo = shipment?.zohoInvoice?.number || shipment?.booking?.invoiceNumber || '';
+  const challanNo = shipment?.booking?.challanNumber || '';
+  const row = (label, number) =>
+    `<tr><td style="padding:3px 8px 3px 0; vertical-align:top;"><span style="display:inline-block; width:14px; height:14px; border:1.5px solid #0f4c5c; border-radius:3px;"></span></td><td style="padding:3px 0; font-size:14px; color:#374151;">${esc(label)}${
+      number ? ` <span style="font-family:monospace; color:#0f4c5c; font-weight:600;">${esc(number)}</span>` : ''
+    }</td></tr>`;
+  return `<p style="font-size:13px; color:#6b7280; margin:0 0 4px;">On the form you’ll confirm:</p>
+        <table style="margin:0 0 6px; border-collapse:collapse;">
           ${row('Parcel received')}
-          ${row('Invoice received with the parcel')}
-          ${row('Delivery challan received with the parcel')}
-        </table>`;
+          ${row('Invoice', invoiceNo)}
+          ${row('Delivery challan', challanNo)}
+        </table>
+        <p style="font-size:13px; color:#6b7280; margin:0 0 14px;">Please keep the invoice and delivery challan handy - you’ll be asked for a photo of each.</p>`;
 }
 
-/** Asks the client to confirm receipt - sent by hand from the shipment page or the confirmation dashboard. */
-function buildReceiptRequestEmail({ shipment, receiptUrl }) {
+/**
+ * Asks the client to confirm receipt - sent by hand from the shipment page or the
+ * confirmation dashboard, automatically when the "Delivered" email couldn't carry it,
+ * and once as a reminder.
+ */
+function buildReceiptRequestEmail({ shipment, receiptUrl, reminder = false }) {
   const name = shipment.customerInfo?.name;
   const product = shipment.productDetails?.name;
-  const subject = `Please confirm you received ${shipment.trackingNumber}`;
+  const subject = reminder
+    ? `Reminder: please confirm you received ${shipment.trackingNumber}`
+    : `Please confirm you received ${shipment.trackingNumber}`;
   const html = shell(`
         <p style="font-size:17px; color:#111827; margin:0 0 12px;">${name ? `Hi ${esc(name)},` : 'Hello,'}</p>
         <p style="font-size:15px; color:#111827; margin:0 0 16px;">
-          Please confirm you received your ThinkHealth shipment - who collected it, a photo and a signature. Anyone at your office can do it, on their phone, in under a minute.
+          ${reminder ? 'We haven’t had the delivery confirmation for your ThinkHealth shipment yet. ' : ''}Please confirm you received your ThinkHealth shipment, along with its invoice and delivery challan. Anyone at your office can do it, on their phone, in under two minutes.
         </p>
         <table style="width:100%; font-size:14px; color:#374151; border-top:1px solid #e5e7eb; padding-top:12px; margin-bottom:16px;">
           <tr><td style="padding:6px 0; color:#6b7280;">Tracking number</td><td style="font-family:monospace;">${esc(shipment.trackingNumber)}</td></tr>
           ${product ? `<tr><td style="padding:6px 0; color:#6b7280;">Item</td><td>${esc(product)}</td></tr>` : ''}
         </table>
-        ${receiptChecklist()}
+        ${receiptChecklist(shipment)}
         <p style="margin:0;">${button(receiptUrl, 'Confirm delivery received', '#0f4c5c')}</p>`);
   return { subject, html };
 }
@@ -156,8 +170,8 @@ function sendDeliveryFeedbackEmail({ to, shipment, trackingUrl, feedbackUrl, rec
   return send({ to, ...buildDeliveryFeedbackEmail({ shipment, trackingUrl, feedbackUrl, receiptUrl }) });
 }
 
-function sendReceiptRequestEmail({ to, shipment, receiptUrl }) {
-  return send({ to, ...buildReceiptRequestEmail({ shipment, receiptUrl }) });
+function sendReceiptRequestEmail({ to, shipment, receiptUrl, reminder = false }) {
+  return send({ to, ...buildReceiptRequestEmail({ shipment, receiptUrl, reminder }) });
 }
 
 function isEmailConfigured() {

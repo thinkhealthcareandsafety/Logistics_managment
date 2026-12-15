@@ -21,6 +21,7 @@ const date = (v) => (v && !Number.isNaN(new Date(v).getTime()) ? new Date(v) : n
 function cleanBooking(b = {}) {
   return {
     invoiceNumber: str(b.invoiceNumber, 120),
+    challanNumber: str(b.challanNumber, 120),
     shipmentValue: num(b.shipmentValue),
     boxes: num(b.boxes),
     dimensions: str(b.dimensions, 200),

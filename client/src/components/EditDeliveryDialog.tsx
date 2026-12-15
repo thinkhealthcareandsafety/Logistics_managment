@@ -49,6 +49,7 @@ export function EditDeliveryDialog({
   const b = shipment.booking;
   const [booking, setBooking] = useState({
     invoiceNumber: b?.invoiceNumber ?? '',
+    challanNumber: b?.challanNumber ?? '',
     shipmentValue: b?.shipmentValue != null ? String(b.shipmentValue) : '',
     boxes: b?.boxes != null ? String(b.boxes) : '',
     paymentType: b?.paymentType ?? '',
@@ -84,6 +85,7 @@ export function EditDeliveryDialog({
           ...(delivered && dates.delivered !== toDay(shipment.deliveredAt) ? { deliveredAt: atNoon(dates.delivered) } : {}),
           booking: {
             invoiceNumber: booking.invoiceNumber.trim(),
+            challanNumber: booking.challanNumber.trim(),
             shipmentValue: toNumberOrNull(booking.shipmentValue),
             boxes: toNumberOrNull(booking.boxes),
             paymentType: booking.paymentType.trim(),
@@ -166,6 +168,9 @@ export function EditDeliveryDialog({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <FormField label="Invoice no." htmlFor="edit-inv" optional>
               <input id="edit-inv" value={booking.invoiceNumber} onChange={(e) => setBooking((x) => ({ ...x, invoiceNumber: e.target.value }))} className="input" />
+            </FormField>
+            <FormField label="Delivery challan no." htmlFor="edit-challan" optional>
+              <input id="edit-challan" value={booking.challanNumber} onChange={(e) => setBooking((x) => ({ ...x, challanNumber: e.target.value }))} className="input" />
             </FormField>
             <FormField label="Shipment value" htmlFor="edit-value" optional>
               <Affixed prefix="₹">

@@ -146,6 +146,8 @@ const shipmentSchema = new mongoose.Schema(
     /** Booking details from the logistics master sheet (invoice, value, boxes, payment...). */
     booking: {
       invoiceNumber: { type: String, default: '', trim: true, maxlength: 120 },
+      /** Delivery challan sent with the goods - shown to the receiver on the delivery receipt. */
+      challanNumber: { type: String, default: '', trim: true, maxlength: 120 },
       shipmentValue: { type: Number, min: 0, default: null },
       boxes: { type: Number, min: 0, default: null },
       dimensions: { type: String, default: '', trim: true, maxlength: 200 },
@@ -194,6 +196,8 @@ const shipmentSchema = new mongoose.Schema(
     },
     /** Last time the receipt link was emailed to the client - in the automatic "Delivered" email, or by hand. */
     receiptEmailSentAt: { type: Date, default: null },
+    /** The one reminder sent when nobody confirmed within a couple of days of the link going out. */
+    receiptReminderSentAt: { type: Date, default: null },
     /** Last time this AWB was (re-)registered with TrackingMore - at most once a day. */
     trackingRegisterTriedAt: { type: Date, default: null },
     /** The last courier check asked TrackingMore and it didn't know this AWB (not registered in this account). */
