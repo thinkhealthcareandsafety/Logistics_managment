@@ -2,7 +2,7 @@ const Shipment = require('../models/Shipment');
 const env = require('../config/env');
 const logger = require('../config/logger');
 const { resolveDeliveredAt } = require('../utils/deliveredAt');
-const { sendDeliveryFeedbackEmail, isEmailConfigured } = require('./email.service');
+const { sendDeliveryFeedbackEmail, sendReceiptRequestEmail, isEmailConfigured } = require('./email.service');
 const { sendWhatsAppDeliveryMessage, sendWhatsAppBookedMessage, sendWhatsAppCustomerStatus, isWhatsAppConfigured } = require('./whatsapp.service');
 
 /** How long after delivery we keep trying to get the thank-you out. */
@@ -24,8 +24,9 @@ function customerLinks(shipment) {
 }
 
 /**
- * The delivery-receipt link for the "Delivered" email - always, until someone has
- * confirmed the receipt. Email only: receipts are never asked for on WhatsApp.
+ * The delivery-receipt link for the "please confirm" email on delivery - only while
+ * automatic receipt emails are on (RECEIPT_AUTO_SEND) and nobody has confirmed yet.
+ * Email only: receipts are never asked for on WhatsApp.
  */
 async function deliveredReceiptUrl(shipment) {
   if (!env.receiptAutoSend || shipment.receipt?.confirmedAt) return null;
@@ -62,8 +63,15 @@ async function notifyCustomerDelivered(shipment) {
 
   const { trackingUrl, feedbackUrl } = customerLinks(shipment);
   const receiptUrl = email ? await deliveredReceiptUrl(shipment) : null;
+  // Automatic receipt emails on: the client gets "Delivered - please confirm" (email 1);
+  // the feedback request follows in the thank-you once they confirm. Off: the usual
+  // thank-you + feedback email.
   const results = await Promise.allSettled([
-    email ? sendDeliveryFeedbackEmail({ to: email, shipment, trackingUrl, feedbackUrl, receiptUrl }) : null,
+    email
+      ? receiptUrl
+        ? sendReceiptRequestEmail({ to: email, shipment, receiptUrl, stage: 'first' })
+        : sendDeliveryFeedbackEmail({ to: email, shipment, trackingUrl, feedbackUrl })
+      : null,
     phone ? sendWhatsAppDeliveryMessage({ to: phone, shipment, trackingUrl, feedbackUrl, receiptUrl: null }) : null,
   ]);
 
@@ -153,27 +161,61 @@ async function retryPendingDeliveryNotices() {
   return { attempted, sent };
 }
 
-/** A reminder goes once, this long after the link first went out, if nobody has confirmed. */
-const RECEIPT_REMINDER_HOURS = 48;
+// ─────────────────────────── Delivery receipt schedule ───────────────────────────
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+/** Reminder 1: this long after the "please confirm" email, if nobody has confirmed. */
+const RECEIPT_REMINDER_AFTER = 2 * DAY;
+/** Final reminder (CC sales): this long after delivery - at least a day after reminder 1. */
+const RECEIPT_FINAL_AFTER = 5 * DAY;
+/** Never chase a delivery older than this. */
+const RECEIPT_WINDOW = 10 * DAY;
 
 /**
- * Makes sure every delivered shipment's client is asked to confirm receipt - our proof
- * that the invoice and delivery challan reached them. Runs on every refresh cycle:
- *
- *  1. Delivered, the "Delivered" thank-you already went out, but the receipt link
- *     wasn't in it (WhatsApp got through and the email didn't, or the email was added
- *     to the shipment later) - email the link on its own.
- *  2. The link went out two days ago and nobody has confirmed - one reminder.
- *
- * Shipments still waiting for the thank-you are left to retryPendingDeliveryNotices,
- * which carries the link itself - so a client is never sent two in a row.
+ * Reminders wait for a sensible hour: 10 AM to 8 PM India time, Monday to Saturday.
+ * Anything due outside that goes out at the next sweep inside it.
+ */
+function isSendingHours(now = new Date()) {
+  const ist = new Date(now.getTime() + 5.5 * HOUR); // read the UTC fields as IST
+  const hour = ist.getUTCHours();
+  return ist.getUTCDay() !== 0 && hour >= 10 && hour < 20;
+}
+
+/** Which receipt email this shipment is due, if any: first | reminder | final | null. */
+function receiptStageDue(shipment, now = Date.now()) {
+  const delivered = new Date(deliveredAt(shipment)).getTime();
+  if (now - delivered > RECEIPT_WINDOW) return null;
+  if (!shipment.receiptEmailSentAt) {
+    // Still waiting for the delivery email itself? retryPendingDeliveryNotices sends
+    // "please confirm" as part of it - don't send two.
+    return shipment.deliveryNoticeSentAt ? 'first' : null;
+  }
+  if (!shipment.receiptReminderSentAt) {
+    return now - new Date(shipment.receiptEmailSentAt).getTime() >= RECEIPT_REMINDER_AFTER ? 'reminder' : null;
+  }
+  if (!shipment.receiptFinalReminderSentAt) {
+    const sinceReminder = now - new Date(shipment.receiptReminderSentAt).getTime();
+    return now - delivered >= RECEIPT_FINAL_AFTER && sinceReminder >= DAY ? 'final' : null;
+  }
+  return null; // all three sent - staff follow up by phone
+}
+
+const STAGE_STAMPS = { first: 'receiptEmailSentAt', reminder: 'receiptReminderSentAt', final: 'receiptFinalReminderSentAt' };
+
+/**
+ * The receipt schedule (only with RECEIPT_AUTO_SEND=true), run on every refresh cycle:
+ *   day 0  "Delivered - please confirm"   (on delivery; here only if that email missed it)
+ *   day 2  reminder
+ *   day 5  final reminder, CC sales
+ *   then   stop - the shipment shows "Not confirmed" for staff to follow up.
+ * Stops the moment anyone confirms. Reminders only go out 10 AM-8 PM IST, Mon-Sat.
  */
 async function sendPendingReceiptRequests() {
-  if (!env.receiptAutoSend || !isEmailConfigured()) return { requested: 0, reminded: 0 };
-  const { sendReceiptRequestEmail } = require('./email.service');
+  if (!env.receiptAutoSend || !isEmailConfigured()) return { first: 0, reminder: 0, final: 0 };
   const { receiptLink } = require('./receipt.service');
-  const since = new Date(Date.now() - RETRY_WINDOW_DAYS * 24 * 60 * 60 * 1000);
-  const remindBefore = new Date(Date.now() - RECEIPT_REMINDER_HOURS * 60 * 60 * 1000);
+  const counts = { first: 0, reminder: 0, final: 0 };
+  if (!isSendingHours()) return counts;
 
   const candidates = await Shipment.find({
     status: 'delivered',
@@ -181,38 +223,64 @@ async function sendPendingReceiptRequests() {
     direction: { $ne: 'inbound' },
     'receipt.confirmedAt': null,
     'customerInfo.email': { $nin: [null, ''] },
-    $or: [
-      { deliveryNoticeSentAt: { $ne: null }, receiptEmailSentAt: null },
-      { receiptEmailSentAt: { $ne: null, $lte: remindBefore }, receiptReminderSentAt: null },
-    ],
+    receiptFinalReminderSentAt: null,
   });
 
-  let requested = 0;
-  let reminded = 0;
   for (const shipment of candidates) {
-    if (new Date(deliveredAt(shipment)) < since) continue;
-    const reminder = Boolean(shipment.receiptEmailSentAt);
+    const stage = receiptStageDue(shipment);
+    if (!stage) continue;
     try {
-      const ok = await sendReceiptRequestEmail({ to: shipment.customerInfo.email, shipment, receiptUrl: await receiptLink(shipment), reminder });
+      const ok = await sendReceiptRequestEmail({ to: shipment.customerInfo.email, shipment, receiptUrl: await receiptLink(shipment), stage });
       if (!ok) continue;
-      if (reminder) {
-        shipment.receiptReminderSentAt = new Date();
-        reminded += 1;
-      } else {
-        shipment.receiptEmailSentAt = new Date();
-        requested += 1;
-      }
+      shipment[STAGE_STAMPS[stage]] = new Date();
       await shipment.save();
+      counts[stage] += 1;
     } catch (err) {
-      logger.error(`Receipt request for ${shipment.trackingNumber} failed: ${err.message}`);
+      logger.error(`Receipt ${stage} email for ${shipment.trackingNumber} failed: ${err.message}`);
     }
   }
-  if (requested || reminded) logger.info(`Delivery receipt links: ${requested} sent, ${reminded} reminders`);
-  return { requested, reminded };
+  if (counts.first || counts.reminder || counts.final) {
+    logger.info(`Delivery receipt emails: ${counts.first} first, ${counts.reminder} reminders, ${counts.final} final`);
+  }
+  return counts;
+}
+
+/**
+ * Right after a receipt is confirmed:
+ *  - the client gets a thank-you with a copy of what was confirmed and the feedback
+ *    link (only with RECEIPT_AUTO_SEND=true, like every automatic client email here);
+ *  - if the invoice or challan didn't come, our team is told (RECEIPT_ALERT_EMAIL, else
+ *    the shipment's owner) - internal, so it goes whenever email is set up.
+ * Never throws: a failed email mustn't undo a saved receipt.
+ */
+async function notifyReceiptConfirmed(shipment, receipt) {
+  if (!isEmailConfigured()) return;
+  const { sendReceiptConfirmedEmail, sendMissingPapersAlert } = require('./email.service');
+  const clientEmail = shipment.customerInfo?.email;
+  if (env.receiptAutoSend && clientEmail && !isInbound(shipment)) {
+    await sendReceiptConfirmedEmail({ to: clientEmail, shipment, receipt, feedbackUrl: customerLinks(shipment).feedbackUrl }).catch((err) =>
+      logger.error(`Receipt thank-you for ${shipment.trackingNumber} failed: ${err.message}`)
+    );
+  }
+  if (receipt.checks?.invoice === false || receipt.checks?.challan === false) {
+    let to = env.contact.receiptAlertEmail;
+    if (!to) {
+      const owner = await require('../models/User').findById(shipment.createdBy).select('email').lean();
+      to = owner?.email;
+    }
+    if (to) {
+      await sendMissingPapersAlert({ to, shipment, receipt, shipmentUrl: `${env.clientUrl}/shipments/${shipment._id}` }).catch((err) =>
+        logger.error(`Missing-papers alert for ${shipment.trackingNumber} failed: ${err.message}`)
+      );
+    }
+  }
 }
 
 module.exports = {
   sendPendingReceiptRequests,
+  notifyReceiptConfirmed,
+  receiptStageDue,
+  isSendingHours,
   notifyCustomerBooked,
   notifyCustomerStage,
   notifyCustomerDelivered,

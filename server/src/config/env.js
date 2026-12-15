@@ -59,6 +59,15 @@ const env = {
   // that email couldn't carry it, and one reminder. Off unless RECEIPT_AUTO_SEND=true -
   // until then the link only goes out when someone presses "Send link by email".
   receiptAutoSend: process.env.RECEIPT_AUTO_SEND === 'true',
+  // Shown at the foot of client emails / used for the delivery-receipt emails. All optional.
+  contact: {
+    supportPhone: process.env.SUPPORT_PHONE || '',
+    supportEmail: process.env.SUPPORT_EMAIL || '',
+    // CC'd on the final "delivery confirmation pending" reminder.
+    salesCcEmail: process.env.SALES_CC_EMAIL || '',
+    // Told when a receiver says the invoice or challan didn't come (else the shipment's owner).
+    receiptAlertEmail: process.env.RECEIPT_ALERT_EMAIL || '',
+  },
   anantya: {
     apiKey: process.env.ANANTYA_API_KEY || '',
     // Customer WhatsApp at each stage: booked, picked up, out for delivery (the delivery thank-you is separate). Off with "false".

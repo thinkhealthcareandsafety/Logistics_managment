@@ -90,7 +90,21 @@ function Check({ className = 'h-3.5 w-3.5' }: { className?: string }) {
 }
 
 /** A numbered step with a tick once it's complete. */
-function Step({ n, title, hint, done, children }: { n: number; title: string; hint?: string; done: boolean; children: ReactNode }) {
+function Step({
+  n,
+  title,
+  hint,
+  done,
+  optional,
+  children,
+}: {
+  n: number;
+  title: string;
+  hint?: string;
+  done: boolean;
+  optional?: boolean;
+  children: ReactNode;
+}) {
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-5">
       <header className="mb-4 flex items-start gap-3">
@@ -104,7 +118,17 @@ function Step({ n, title, hint, done, children }: { n: number; title: string; hi
           {done ? <Check /> : n}
         </span>
         <div>
-          <h2 className="text-[15px] font-semibold leading-7 text-slate-900">{title}</h2>
+          <h2 className="flex flex-wrap items-center gap-2 text-[15px] font-semibold leading-7 text-slate-900">
+            {title}
+            <span
+              className={clsx(
+                'rounded-full px-2 py-px text-[11px] font-semibold leading-5',
+                optional ? 'bg-slate-100 text-slate-500' : 'bg-red-50 text-red-700 ring-1 ring-inset ring-red-200'
+              )}
+            >
+              {optional ? 'Optional' : 'Required'}
+            </span>
+          </h2>
           {hint && <p className="text-[13px] leading-snug text-slate-500">{hint}</p>}
         </div>
       </header>
@@ -524,7 +548,7 @@ export function ReceiptForm({
         />
       </Step>
 
-      <Step n={3} title="Photo of the parcel (optional)" hint="The parcel, or the person holding it. Up to 3 photos." done={photoDone}>
+      <Step n={3} title="Photo of the parcel" hint="The parcel, or the person holding it. Up to 3 photos." done={photoDone} optional>
         <div className="grid grid-cols-3 gap-2">
           {photos.map((p, i) => (
             <div key={p.url} className="relative">
@@ -564,7 +588,7 @@ export function ReceiptForm({
         </div>
       </Step>
 
-      <Step n={4} title="Signature" hint="The person receiving signs with a finger." done={signDone}>
+      <Step n={4} title="Signature" hint="The person receiving must sign with a finger - the confirmation can’t be sent without it." done={signDone}>
         {signatureFile ? (
           <div className="flex items-end gap-3">
             <img src={signatureFile.url} alt="Signature picture" className="h-24 rounded-lg border border-slate-200 bg-white object-contain" />
@@ -593,7 +617,7 @@ export function ReceiptForm({
       </Step>
 
       {strict && (
-        <Step n={5} title="Your location" hint="Confirms where the parcel was received." done={locationDone}>
+        <Step n={5} title="Your location" hint="Must be shared - it confirms where the parcel was received." done={locationDone}>
           {geo.status === 'done' ? (
             <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/50 px-3.5 py-3">
               <div className="flex items-center gap-2.5">

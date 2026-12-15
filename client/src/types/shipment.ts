@@ -108,6 +108,9 @@ export interface Shipment {
   deliveryNoticeSentAt?: string | null;
   /** When the receipt link was last emailed to the client (automatically on delivery, or by hand). */
   receiptEmailSentAt?: string | null;
+  /** Reminder (day 2) and final reminder (day 5, CC sales) - automatic receipt emails only. */
+  receiptReminderSentAt?: string | null;
+  receiptFinalReminderSentAt?: string | null;
   currentLocation: string;
   checkpoints: Checkpoint[];
   exceptionFollowUp: ExceptionFollowUp;

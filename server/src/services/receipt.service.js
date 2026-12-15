@@ -172,6 +172,11 @@ async function saveReceipt(shipment, fields, { via, user = null, ip = '', userAg
   await shipment.save();
   require('../sockets').emitShipmentUpdate(String(shipment.createdBy), shipment);
   logger.info(`Delivery receipt for ${shipment.trackingNumber}: ${receipt.receivedBy} (${receipt.relation}) via ${via}`);
+  // Thank-you copy to the client, and an alert to our team if a paper is missing -
+  // in the background, so the receiver isn't kept waiting on email.
+  require('./customerNotification.service')
+    .notifyReceiptConfirmed(shipment, receipt)
+    .catch((err) => logger.error(`After-receipt emails for ${shipment.trackingNumber} failed: ${err.message}`));
   return receipt;
 }
 
@@ -188,6 +193,7 @@ async function resetReceipt(shipment) {
   shipment.receipt = { confirmedAt: null, receivedAt: null, receivedBy: '', relation: '', condition: '', via: '', invoiceReceived: null, challanReceived: null };
   shipment.receiptToken = undefined; // the old link stops working
   shipment.receiptReminderSentAt = null;
+  shipment.receiptFinalReminderSentAt = null;
   await shipment.save();
 }
 

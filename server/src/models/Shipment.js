@@ -198,6 +198,8 @@ const shipmentSchema = new mongoose.Schema(
     receiptEmailSentAt: { type: Date, default: null },
     /** The one reminder sent when nobody confirmed within a couple of days of the link going out. */
     receiptReminderSentAt: { type: Date, default: null },
+    /** The final reminder (day 5, CC sales). After it nothing more goes out - staff follow up. */
+    receiptFinalReminderSentAt: { type: Date, default: null },
     /** Last time this AWB was (re-)registered with TrackingMore - at most once a day. */
     trackingRegisterTriedAt: { type: Date, default: null },
     /** The last courier check asked TrackingMore and it didn't know this AWB (not registered in this account). */

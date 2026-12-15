@@ -119,6 +119,8 @@ function EmailStatus({ shipment, settings, onPreview }: { shipment: Shipment; se
   const sentOn = (d?: string | null) => (d ? format(new Date(d), 'd MMM yyyy, h:mm a') : '');
   const lines: string[] = [];
   if (shipment.receiptEmailSentAt) lines.push(`Last emailed to ${email || 'the client'} on ${sentOn(shipment.receiptEmailSentAt)}.`);
+  if (shipment.receiptReminderSentAt) lines.push(`Reminder sent ${sentOn(shipment.receiptReminderSentAt)}.`);
+  if (shipment.receiptFinalReminderSentAt) lines.push(`Final reminder sent ${sentOn(shipment.receiptFinalReminderSentAt)} - no more emails; follow up by phone.`);
   return (
     <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2.5 text-[12px] leading-relaxed">
       <p className="font-medium text-slate-800">

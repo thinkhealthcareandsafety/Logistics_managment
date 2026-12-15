@@ -136,15 +136,18 @@ const deleteReceipt = asyncHandler(async (req, res) => {
  */
 const getDeliveredPreview = asyncHandler(async (req, res) => {
   const { customerLinks } = require('../services/customerNotification.service');
-  const { buildDeliveryFeedbackEmail } = require('../services/email.service');
+  const { buildDeliveryFeedbackEmail, buildReceiptRequestEmail } = require('../services/email.service');
   const shipment = await ownShipment(req);
   const { trackingUrl, feedbackUrl } = customerLinks(shipment);
   const receiptUrl = await receiptLink(shipment);
   res.json({
     receiptUrl,
     feedbackUrl,
-    // Only shows the link when it would really be in the email (RECEIPT_AUTO_SEND).
-    email: buildDeliveryFeedbackEmail({ shipment, trackingUrl, feedbackUrl, receiptUrl: require('../config/env').receiptAutoSend ? receiptUrl : null }),
+    // The email that really goes on delivery: "please confirm" with automatic receipt
+    // emails on (RECEIPT_AUTO_SEND), else the thank-you + feedback email.
+    email: require('../config/env').receiptAutoSend
+      ? buildReceiptRequestEmail({ shipment, receiptUrl, stage: 'first' })
+      : buildDeliveryFeedbackEmail({ shipment, trackingUrl, feedbackUrl }),
   });
 });
 
