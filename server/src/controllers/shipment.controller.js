@@ -435,7 +435,7 @@ const resendDeliveryNotice = asyncHandler(async (req, res) => {
   // Clear the guard so the service will send again - this endpoint is the explicit
   // "yes, send it anyway" the guard exists to protect against doing accidentally.
   shipment.deliveryNoticeSentAt = undefined;
-  const sent = await notifyCustomerDelivered(shipment);
+  const sent = await notifyCustomerDelivered(shipment, { manual: true });
   await shipment.save();
 
   if (!sent) {

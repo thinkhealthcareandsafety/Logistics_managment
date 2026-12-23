@@ -52,12 +52,15 @@ function deliveryChannels() {
 /** Something we bought, coming to us: the "customer" is the supplier - never message them. */
 const isInbound = (shipment) => shipment.direction === 'inbound';
 
-async function notifyCustomerDelivered(shipment) {
+async function notifyCustomerDelivered(shipment, { manual = false } = {}) {
   if (shipment.deliveryNoticeSentAt || isInbound(shipment)) return false;
 
-  const { email, phone } = shipment.customerInfo || {};
+  const { phone } = shipment.customerInfo || {};
+  // No client email goes out by itself while automatic emails are off (RECEIPT_AUTO_SEND) -
+  // only when someone presses send. WhatsApp has its own pause switch.
+  const email = manual || env.receiptAutoSend ? shipment.customerInfo?.email : '';
   if (!email && !phone) {
-    logger.debug(`${shipment.trackingNumber} delivered but has no customer contact - skipping thank-you`);
+    logger.debug(`${shipment.trackingNumber} delivered - no client email to send to automatically (or automatic emails are off) - skipping thank-you`);
     return false;
   }
 
